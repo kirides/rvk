@@ -144,6 +144,45 @@ struct FitOut {
 bool fit(const FitIn& in, Axis ext[2], int calmFrames, FitOut& out);
 }  // namespace sdsm
 
+// ---- the same-frame GPU fit (S2, shadows.md 10.3) ----
+// The UpdateCamera pre-hook collects, per cascade update, the plain inputs the GPU fit (enh/sdsm_gpu, shaders/shadows/sdsm_fit.comp.hlsl) needs: the slice, the
+// cascade's view (the engine's own inverse of the light view), the sphere box, the camera; with `check` also the CPU path's exact inputs and results (the
+// reduction it fitted to, the extent state before / after, its box) and the engine's camera / texture matrices after UpdateCamera: enh/sdsm_gpu runs the GPU fit
+// on them and compares (RVK_SDSM_GPU_CHECK). Render thread, one update per frame (Full: the cascades are drawn every frame)
+struct GpuFit {
+    struct Cascade {
+        bool valid = false;           // the sphere box exists (the hook fitted this cascade's box)
+        float n = 0.0f, f = 0.0f, bias = 0.0f;
+        int size = 0;
+        float view[16]{};             // inverse of the light view (the engine's bCMatrix::Invert when bound)
+        float sphereLo[3]{}, sphereHi[3]{};
+        // check
+        bool ran = false;             // sdsm::fit ran on the CPU path (usable data)
+        bool fitted = false;
+        sdsm::FitFail fail = sdsm::FitFail::None;
+        float lo[2]{}, hi[2]{};       // the CPU fit's box x / y
+        float margin = 0.0f, dp = 0.0f, angle = 0.0f, sun = 0.0f;
+        sdsm::Axis extPre[2], extPost[2];
+        bool engine = false;          // the engine's matrices below were read after UpdateCamera
+        float engView[16]{}, engProj[16]{}, engTex[16]{};
+        float engBox[6]{};            // the box the engine built them from (split +0xe0 after our rewrite)
+    } c[4];
+    std::uint64_t counter = 0;        // the cascade update (RenderShadowMaps call) these belong to
+    int count = 0;
+    bool cut = false;                 // the update follows a camera cut: the GPU state restarts
+    int calm = 90;
+    float pos[3]{}, axes[9]{}, tan[2]{};  // this update's camera
+    float driftCm = 0.0f, driftRad = 0.0f;
+    bool haveData = false;            // check: the reduction the CPU fit used
+    SdsmFrame data;
+};
+// collect = gather the inputs (Full with the GPU fit on), check = also the CPU path's data; any thread
+void setGpuFit(bool collect, bool check);
+// the update of this frame, once (false = none since the last call / not collected); render thread
+bool takeGpuFit(GpuFit& out);
+// the sun cascades' quantised extent calm frames (kSdsmCalmFrames)
+int sdsmCalmFrames();
+
 // Creates the detour (enabled with the others by hooks::enableAll); false when the symbols are missing
 bool install();
 

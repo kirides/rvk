@@ -44,14 +44,31 @@ void Sdsm::setEnabled(bool on) {
         if (build_.valid()) build_.get();
         pipeline_.reset();
         for (Slot& s : slots_) s = {};
+        last_ = nullptr;
         spdlog::info("enh: shadows: sdsm reduction off");
         return;
     }
     failed_ = false;
     g_instance = this;
     sm::setSdsmPoll(&Sdsm::pollTrampoline);
-    passId_ = dev_.addPass(d3d9::inject::Point::AfterDepthPrepass, "shadows.sdsm", [this](d3d9::PassContext& ctx) { record(ctx); }, this);
+    passId_ = dev_.addPass(d3d9::inject::Point::AfterDepthPrepass, "shadows.sdsm", [this](d3d9::PassContext& ctx) { record(ctx); }, this, order_);
     spdlog::info("enh: shadows: sdsm reduction on ({} depth bins, light-space bounds of the visible pixels)", sm::SdsmFrame::kBins);
+}
+
+void Sdsm::setOrder(int order) {
+    if (order == order_) return;
+    order_ = order;
+    if (!on_) return;
+    if (passId_ != 0) dev_.removePass(passId_);
+    passId_ = dev_.addPass(d3d9::inject::Point::AfterDepthPrepass, "shadows.sdsm", [this](d3d9::PassContext& ctx) { record(ctx); }, this, order_);
+    spdlog::info("enh: shadows: sdsm reduction pass order {}", order_);
+}
+
+bool Sdsm::recordedThisFrame(const rhi::Buffer*& bins, const engine::shadowmaps::SdsmFrame*& meta) const {
+    if (!on_ || last_ == nullptr || lastFrame_ != dev_.game().frameValue() || last_->gpu == nullptr) return false;
+    bins = last_->gpu.get();
+    meta = &last_->meta;
+    return true;
 }
 
 void Sdsm::pollTrampoline() {
@@ -169,6 +186,8 @@ void Sdsm::record(d3d9::PassContext& ctx) {
     cl.bufferBarrier(*slot->gpu, rhi::BufferAccess::ShaderRead);
     cl.copyBuffer(*slot->readback, 0, *slot->gpu, 0, kBytes);
     slot->frame = dev_.game().frameValue();
+    last_ = slot;
+    lastFrame_ = slot->frame;
     ++recorded_;
 }
 

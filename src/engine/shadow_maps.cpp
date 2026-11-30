@@ -87,6 +87,11 @@ struct SdsmState {
 };
 SdsmState g_sdsm;
 
+// the same-frame GPU fit's inputs (S2): collected by the UpdateCamera pre-hook, taken once by enh/sdsm_gpu's pass (render thread)
+std::atomic<bool> g_gpuCollect{false}, g_gpuCheck{false};
+GpuFit g_gpuFit;
+bool g_gpuReady = false;
+
 // the throttle's memory (render thread): the camera (inverse view: rows 0..2 the axes, row 3 the position) of the last real update
 struct Throttle {
     bool valid = false;
@@ -242,7 +247,7 @@ bool sdsmDataUsable(std::uint64_t counter, SdsmReason& why) {
 
 // The sdsm box of cascade `idx` (slice n .. f): x / y from the visible pixels' bounds. nb = the sphere's box on entry (the fallback and the cap), the result on
 // exit. invL = the current light view's inverse. False = keep the sphere's box (the reason counted)
-bool sdsmFit(int idx, float n, float f, const Mat& invL, int size, float nb[6], float& sideY) {
+bool sdsmFit(int idx, float n, float f, const Mat& invL, int size, float nb[6], float& sideY, GpuFit::Cascade* gc) {
     SdsmState& g = g_sdsm;
     const SdsmFrame& d = g.data;
     SdsmReason why = kNoData;
@@ -278,7 +283,31 @@ bool sdsmFit(int idx, float n, float f, const Mat& invL, int size, float nb[6], 
     in.driftCm = throttled ? kSdsmMoveLimit : 0.0f;
     in.driftRad = throttled ? kSdsmTurnLimit : 0.0f;
     sdsm::FitOut out;
+    if (gc != nullptr) {
+        // RVK_SDSM_GPU_CHECK: this call's exact inputs and results (the GPU runs the same fit on them, enh/sdsm_gpu)
+        gc->ran = true;
+        gc->extPre[0] = g.ext[idx][0];
+        gc->extPre[1] = g.ext[idx][1];
+        g_gpuFit.data = d;
+        g_gpuFit.haveData = true;
+        g_gpuFit.driftCm = in.driftCm;
+        g_gpuFit.driftRad = in.driftRad;
+    }
     const bool fitted = sdsm::fit(in, g.ext[idx], kSdsmCalmFrames, out);
+    if (gc != nullptr) {
+        gc->fitted = fitted;
+        gc->fail = out.fail;
+        gc->lo[0] = out.lo[0];
+        gc->lo[1] = out.lo[1];
+        gc->hi[0] = out.hi[0];
+        gc->hi[1] = out.hi[1];
+        gc->margin = out.margin;
+        gc->dp = out.dp;
+        gc->angle = out.angle;
+        gc->sun = out.sun;
+        gc->extPost[0] = g.ext[idx][0];
+        gc->extPost[1] = g.ext[idx][1];
+    }
     g.lastSun[idx] = out.sun;
     if (!fitted) {
         if (out.fail == sdsm::FitFail::Motion) g.motionHold[idx] = kSdsmMotionHold;
@@ -307,6 +336,9 @@ bool detourUpdateCamera(void* self, int face) {
     const int mode = g_fit.load(std::memory_order_relaxed);
     void* cascade = const_cast<void*>(g_cascadeObject.load(std::memory_order_relaxed));
     bool done = false;
+    int gpuIdx = -1;  // the cascade whose GpuFit entry this call fills (the engine's matrices are read after UpdateCamera)
+    const bool collect = g_gpuCollect.load(std::memory_order_relaxed) && mode == 2;
+    const bool check = collect && g_gpuCheck.load(std::memory_order_relaxed);
     if (mode > 0 && self != nullptr && cascade != nullptr && g_engineBase != nullptr && sym().appInstancePtr != nullptr) {
         // self first: the engine calls this on a live object, but g_cascadeObject (refreshed only in RenderShadowMaps) may be gone (Shadow Quality change, world
         // change): every read of it is guarded, and only a split of the object we hold counts
@@ -352,8 +384,44 @@ bool detourUpdateCamera(void* self, int face) {
                                 g.camValid = cameraPose(view, g.pos, g.axes);
                                 g.tan[0] = 1.0f / std::fabs(proj[0]);
                                 g.tan[1] = 1.0f / std::fabs(proj[5]);
+                                if (collect) {
+                                    g_gpuFit = GpuFit{};
+                                    g_gpuReady = false;
+                                    g_gpuFit.counter = g_counter.load(std::memory_order_relaxed);
+                                    g_gpuFit.count = count;
+                                    g_gpuFit.cut = g.cut;
+                                    g_gpuFit.calm = kSdsmCalmFrames;
+                                    std::memcpy(g_gpuFit.pos, g.pos, sizeof g.pos);
+                                    std::memcpy(g_gpuFit.axes, g.axes, sizeof g.axes);
+                                    std::memcpy(g_gpuFit.tan, g.tan, sizeof g.tan);
+                                }
                             }
-                            sdsmUsed = sdsmFit(idx, n, f, invL, size, nb, sideY);
+                            GpuFit::Cascade* gc = nullptr;
+                            if (collect && idx < 4 && g_gpuFit.counter == g_counter.load(std::memory_order_relaxed)) {
+                                gc = &g_gpuFit.c[idx];
+                                gpuIdx = idx;
+                                gc->valid = true;
+                                gc->n = n;
+                                gc->f = f;
+                                gc->size = size;
+                                gc->bias = 0.0f;
+                                safeRead(me + 0xf8, &gc->bias, sizeof gc->bias);
+                                for (int k = 0; k < 3; ++k) {
+                                    gc->sphereLo[k] = nb[k];
+                                    gc->sphereHi[k] = nb[3 + k];
+                                }
+                                // the cascade's view = the engine's own inverse of the light view (bit-identical to what UpdateCamera builds)
+                                alignas(16) float inv[16];
+                                std::memcpy(inv, light, sizeof inv);
+                                if (sym().matrixInvert != nullptr) {
+                                    reinterpret_cast<void (*)(void*)>(sym().matrixInvert)(inv);
+                                } else {
+                                    for (int k = 0; k < 16; ++k) inv[k] = static_cast<float>(invL[k]);
+                                }
+                                std::memcpy(gc->view, inv, sizeof inv);
+                                if (!check) gc = nullptr;  // (the CPU path's data is only kept for the check)
+                            }
+                            sdsmUsed = sdsmFit(idx, n, f, invL, size, nb, sideY, gc);
                             if (spdlog::should_log(spdlog::level::debug)) {
                                 static const char* const kWhy[] = {"no-data", "old", "sun-fov", "motion", "empty"};
                                 const int lf = g_sdsm.lastFail[idx];
@@ -382,7 +450,19 @@ bool detourUpdateCamera(void* self, int face) {
         }
     }
     if (done) g_fitActive.store(true, std::memory_order_relaxed);
-    return g_updateCamera.original(self, face);
+    const bool ok = g_updateCamera.original(self, face);
+    if (gpuIdx >= 0 && done) {
+        g_gpuReady = true;
+        if (check) {
+            // what the engine built from our box (the GPU fit's reference): the camera's view / projection (split +0x58 -> camera +0x10 / +0x50), the texture matrix
+            GpuFit::Cascade& gc = g_gpuFit.c[gpuIdx];
+            const std::uint8_t* me = static_cast<const std::uint8_t*>(self);
+            const std::uint8_t* cam = nullptr;
+            gc.engine = safeRead(me + 0x58, &cam, sizeof cam) && cam != nullptr && safeRead(cam + 0x10, gc.engView, sizeof gc.engView) &&
+                        safeRead(cam + 0x50, gc.engProj, sizeof gc.engProj) && safeRead(me + 0xa0, gc.engTex, sizeof gc.engTex) && safeRead(me + 0xe0, gc.engBox, sizeof gc.engBox);
+        }
+    }
+    return ok;
 }
 
 // once per cascade update while the fit is sdsm (top of detourRender): collects the read-backs that completed, detects a camera cut (no usable reduction until one
@@ -632,6 +712,23 @@ FitInfo lastFit(int cascade) {
 
 void setFitTap(void (*tap)(void* cascadeObject)) { g_fitTap.store(tap, std::memory_order_release); }
 
+void setGpuFit(bool collect, bool check) {
+    g_gpuCheck.store(collect && check, std::memory_order_relaxed);
+    if (g_gpuCollect.exchange(collect, std::memory_order_relaxed) != collect) {
+        g_gpuReady = false;
+        spdlog::info("enh: shadows: same-frame gpu fit inputs {}{}", collect ? "collected" : "off", collect && check ? " (+ the CPU path's data for the check)" : "");
+    }
+}
+
+bool takeGpuFit(GpuFit& out) {
+    if (!g_gpuReady || !g_gpuCollect.load(std::memory_order_relaxed) || g_gpuFit.counter != g_counter.load(std::memory_order_relaxed)) return false;
+    g_gpuReady = false;
+    out = g_gpuFit;
+    return true;
+}
+
+int sdsmCalmFrames() { return kSdsmCalmFrames; }
+
 bool install() {
     const auto& s = sym();
     if (s.directionalLightUpdateShadowMaps != nullptr) {
@@ -724,10 +821,15 @@ Bounds merge(const SdsmFrame& frame, float n, float f) {
     return out;
 }
 
+// the grid value 2^(k / 16) as 2^floor(k / 16) x 2^((k mod 16) / 16) with the 16 fractions as float constants (exact scaling by a power of two): the same
+// numbers on the CPU and in shaders/shadows/sdsm_fit.comp.hlsl (a GPU exp2 is not correctly rounded; the same-frame fit must land on the same grid)
+const float kQuantFrac[16] = {1.0f,        1.04427373f, 1.09050775f, 1.13878858f, 1.18920708f, 1.24185777f, 1.29683959f, 1.35425556f,
+                              1.41421354f, 1.47682619f, 1.54221082f, 1.61049032f, 1.68179286f, 1.75625217f, 1.8340081f,  1.91520655f};
+
 float quantUp(float v) {
     if (!(v > 1e-6f)) return 1e-6f;
-    const float k = std::ceil(std::log2(v) * 16.0f - 1e-3f);
-    return std::exp2(k / 16.0f);
+    const int k = static_cast<int>(std::ceil(std::log2(v) * 16.0f - 1e-3f));
+    return std::ldexp(kQuantFrac[k & 15], k >> 4);
 }
 
 float step(Axis& a, float need, int calmFrames) {

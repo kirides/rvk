@@ -37,6 +37,8 @@
 #include <vector>
 
 #include "common/d3dx.h"
+#include "enh/sdsm_fit.h"
+#include "enh/sdsm_gpu.h"
 #include "rhi/rhi.h"
 #include "shader/abi.h"
 #include "shader/dxc.h"
@@ -1227,6 +1229,233 @@ void testOceanMips(Harness& h) {
 
 }  // namespace
 
+
+// ---- the same-frame SDSM cascade fit (shaders/shadows/sdsm_fit.comp.hlsl, shadows.md 10.3) ------------------------------------------------------------
+// the fit shader on fixed inputs against the CPU reference (enh/sdsm_fit.cpp cpuFit = sdsm::fit + the engine's matrix build): three runs (the extent state in a
+// buffer: a fresh state, the carried state, a state given by the job), the second view table's blocks; both backends, and the backends against each other
+void testSdsmFit(Harness& h) {
+    rhi::Device& dev = h.dev;
+    const int before = failures;
+    const char* label = "sdsm same-frame fit";
+    if (!selected(label)) return;
+    namespace sf = enh::sdsmfit;
+    Blobs cs;
+    if (!compileBoth("shadows/sdsm_fit.comp.hlsl", "", "CSMain", "cs_6_6", cs)) {
+        check(false, "sdsm_fit: compile");
+        return;
+    }
+    // the reduction: three populated depth ranges (the cascades' slices 1 .. 1347 / 1347 .. 2945 / 2945 .. 10000), nothing nearer than 100
+    engine::shadowmaps::SdsmFrame d;
+    for (auto& b : d.bounds) {
+        b[0] = 1.0f;
+        b[1] = -1.0f;
+        b[2] = 1.0f;
+        b[3] = -1.0f;
+    }
+    const auto bin = [&](float z) { return static_cast<int>(std::floor(std::log(z / d.zMin) * static_cast<float>(sf::kBins) / std::log(d.zMax / d.zMin))); };
+    const float zs[6] = {150.0f, 500.0f, 1200.0f, 2000.0f, 4000.0f, 8000.0f};
+    for (int i = 0; i < 6; ++i) {
+        float* b = d.bounds[bin(zs[i])];
+        const float k = 1.0f + static_cast<float>(i);
+        b[0] = -300.0f * k + 40.0f * static_cast<float>(i & 1);
+        b[1] = 200.0f * k;
+        b[2] = -120.0f * k;
+        b[3] = 400.0f * k - 25.0f * static_cast<float>(i & 1);
+    }
+    std::uint32_t words[sf::kBinWords];
+    sf::encodeBins(d, words);
+    sf::Job job{};
+    job.head[0] = 4;
+    job.head[2] = 90;
+    job.head[3] = 4096;
+    const float ang = 0.7f, cs0 = std::cos(ang), sn0 = std::sin(ang);
+    const float tilt = 0.3f, ct = std::cos(tilt), st = std::sin(tilt);
+    // the light basis (a rotation about y then x), the camera at (123456, -4321, 7777) in light space
+    const float basis[3][4] = {{cs0, 0.0f, -sn0, 0.0f}, {-sn0 * st, ct, -cs0 * st, 0.0f}, {sn0 * ct, st, cs0 * ct, 0.0f}};
+    const float lightT[3] = {123456.0f, -4321.0f, 7777.0f};
+    for (int i = 0; i < 3; ++i) {
+        for (int k = 0; k < 3; ++k) {
+            job.redA[i][k] = basis[i][k];
+            job.curAxes[i][k] = job.redAxes[i][k] = i == k ? 1.0f : 0.0f;
+        }
+        job.redT[i] = lightT[i];
+        job.redPos[i] = 10.0f * static_cast<float>(i);
+        job.curPos[i] = job.redPos[i] + (i == 0 ? 35.0f : 0.0f);  // the camera moved 35 cm since the reduction: a margin term
+    }
+    job.redT[3] = d.zMin;
+    job.redPos[3] = d.zMax;
+    job.redTan[0] = job.curTan[0] = 1.0f;
+    job.redTan[1] = job.curTan[1] = 0.6f;
+    job.curTan[2] = 30.0f;  // a drift allowance (the throttle)
+    job.curTan[3] = 0.006f;
+    const float slices[4][2] = {{1.0f, 1347.0f}, {1347.0f, 2945.0f}, {2945.0f, 10000.0f}, {1.0f, 100.0f}};
+    for (int c = 0; c < 4; ++c) {
+        sf::JobCascade& jc = job.c[c];
+        jc.slice[0] = slices[c][0];
+        jc.slice[1] = slices[c][1];
+        jc.slice[2] = 1e-4f + 3e-5f * static_cast<float>(c);
+        jc.slice[3] = c == 3 ? 0.0f : 1.0f;  // the last cascade is invalid (no sphere box)
+        for (int i = 0; i < 3; ++i) {
+            for (int k = 0; k < 3; ++k) jc.view[i][k] = basis[i][k];
+            jc.view[i][3] = 0.0f;
+        }
+        jc.view[3][0] = lightT[0] + 3.0f * static_cast<float>(c);
+        jc.view[3][1] = lightT[1] - 2.0f * static_cast<float>(c);
+        jc.view[3][2] = lightT[2];
+        jc.view[3][3] = 1.0f;
+        for (int k = 0; k < 2; ++k) {
+            jc.sphereLo[k] = -4200.0f * static_cast<float>(c + 1);
+            jc.sphereHi[k] = 4200.0f * static_cast<float>(c + 1);
+        }
+        jc.sphereLo[2] = -100000.0f;
+        jc.sphereHi[2] = 3000.0f + 1000.0f * static_cast<float>(c);
+    }
+    // the reduction's light translation: the first cascade's (the others differ by the shift the fit accounts for)
+    for (int i = 0; i < 3; ++i) job.redT[i] = job.c[0].view[3][i];
+    // an extent state the job carries for run 3: cascade 1's x axis was larger than needed (calm 40 of 90)
+    float curBig = 3000.0f, peakBig = 2500.0f;
+    std::memcpy(&job.c[1].ext[0][0], &curBig, 4);
+    std::memcpy(&job.c[1].ext[0][1], &peakBig, 4);
+    job.c[1].ext[0][2] = 40;
+
+    constexpr VkBufferUsageFlags kRw = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    rhi::Buffer* jobBuf = h.makeBuffer(&job, sizeof job, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "sdsm fit job");
+    rhi::Buffer* binsBuf = h.makeBuffer(words, sizeof words, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "sdsm fit bins");
+    std::vector<std::uint8_t> cpuTable(sf::kTableBlocks * sf::kTableBlockBytes + 12 * 640);
+    for (std::size_t i = 0; i + 4 <= cpuTable.size(); i += 4) {
+        const float v = 0.25f * static_cast<float>(i / 4) + 0.125f;
+        std::memcpy(cpuTable.data() + i, &v, 4);
+    }
+    // the CPU view table: slots 0..11 (640 bytes each); the fit copies slots 4..7 and 8..11
+    rhi::Buffer* tableBuf = h.makeBuffer(cpuTable.data(), 12 * 640, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "sdsm fit cpu table");
+    auto state = dev.createBuffer({sf::kStateBytes, kRw, rhi::Memory::Device, "sdsm fit state"});
+    auto result = dev.createBuffer({sizeof(sf::Out), kRw, rhi::Memory::Device, "sdsm fit result"});
+    auto copy = dev.createBuffer({sf::kTableBlocks * sf::kTableBlockBytes, kRw, rhi::Memory::Device, "sdsm fit table copy"});
+    auto readResult = dev.createBuffer({sizeof(sf::Out), VK_BUFFER_USAGE_TRANSFER_DST_BIT, rhi::Memory::Readback, "sdsm fit readback"});
+    auto readCopy = dev.createBuffer({sf::kTableBlocks * sf::kTableBlockBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, rhi::Memory::Readback, "sdsm fit table readback"});
+    auto readState = dev.createBuffer({sf::kStateBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, rhi::Memory::Readback, "sdsm fit state readback"});
+    auto pipeline = dev.createComputePipeline({cs.shader(), "sdsm fit"});
+    if (jobBuf == nullptr || binsBuf == nullptr || tableBuf == nullptr || !state || !result || !copy || !readResult || !readCopy || !readState || !pipeline) {
+        check(false, "sdsm_fit: resources / pipeline");
+        return;
+    }
+    auto zeros = dev.createBuffer({sf::kStateBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, rhi::Memory::Upload, "sdsm fit zeros"});
+    std::memset(zeros->map(), 0, sf::kStateBytes);
+
+    std::vector<float> flat;  // for the backend cross check
+    std::uint32_t cpuState[32] = {};
+    for (int run = 0; run < 3; ++run) {
+        sf::Job j = job;
+        if (run == 2) j.c[3].slice[3] = 1.0f;  // (the near slice 1 .. 100 sees no pixel: the sphere's box, fail "empty")
+        j.head[1] = run == 0 ? sf::kJobReset : run == 1 ? 0u : sf::kJobStateFromJob;
+        std::memcpy(jobBuf->map(), &j, sizeof j);
+        enh::SdsmFitPush push{};
+        const auto jr = jobBuf->shaderRef(0), br = binsBuf->shaderRef(0), sr = state->shaderRefRw(0), rr = result->shaderRefRw(0), tr = tableBuf->shaderRef(0), cr = copy->shaderRefRw(0);
+        push.job[0] = jr[0];
+        push.job[1] = jr[1];
+        push.bins[0] = br[0];
+        push.bins[1] = br[1];
+        push.state[0] = sr[0];
+        push.state[1] = sr[1];
+        push.res[0] = rr[0];
+        push.res[1] = rr[1];
+        push.table[0] = tr[0];
+        push.table[1] = tr[1];
+        push.copy[0] = cr[0];
+        push.copy[1] = cr[1];
+        push.misc[0] = 1;
+        dev.submitAndWait([&](rhi::CommandList& cl) {
+            if (run == 0) cl.copyBuffer(*state, 0, *zeros, 0, sf::kStateBytes);
+            cl.bufferBarrier(*state, rhi::BufferAccess::ShaderWrite);
+            cl.bufferBarrier(*result, rhi::BufferAccess::ShaderWrite);
+            cl.bufferBarrier(*copy, rhi::BufferAccess::ShaderWrite);
+            cl.bindPipeline(*pipeline);
+            cl.setPushConstants(&push, sizeof push);
+            cl.dispatch(1, 1, 1);
+            cl.bufferBarrier(*state);
+            cl.bufferBarrier(*result);
+            cl.bufferBarrier(*copy);
+            cl.copyBuffer(*readResult, 0, *result, 0, sizeof(sf::Out));
+            cl.copyBuffer(*readCopy, 0, *copy, 0, sf::kTableBlocks * sf::kTableBlockBytes);
+            cl.copyBuffer(*readState, 0, *state, 0, sf::kStateBytes);
+        });
+        sf::Out gpu, ref;
+        std::memcpy(&gpu, readResult->map(), sizeof gpu);
+        std::uint32_t next[32] = {};
+        sf::cpuFit(j, words, cpuState, ref, next);
+        const auto* gs = static_cast<const std::uint32_t*>(readState->map());
+        // per cascade: status, box, matrices, extent state
+        double worstBox = 0.0, worstMat = 0.0, worstExt = 0.0;
+        int exact = 0, total = 0;
+        for (int c = 0; c < 4; ++c) {
+            const sf::Result& g = gpu.c[c];
+            const sf::Result& r = ref.c[c];
+            check(g.info[0] == r.info[0] && g.info[1] == r.info[1], std::format("run {} cascade {}: status gpu ({}, {}) vs cpu ({}, {})", run, c, g.info[0], g.info[1], r.info[0], r.info[1]));
+            if (r.info[1] == static_cast<float>(sf::kInvalid)) continue;
+            for (int k = 0; k < 3; ++k) {
+                worstBox = std::max({worstBox, static_cast<double>(std::fabs(g.lo[k] - r.lo[k])), static_cast<double>(std::fabs(g.hi[k] - r.hi[k]))});
+            }
+            const auto mat = [&](const char* name, const float* a, const float* b) {
+                for (int i = 0; i < 16; ++i) {
+                    const double rel = std::fabs(static_cast<double>(a[i]) - b[i]) / std::max(1.0, std::max(std::fabs(static_cast<double>(a[i])), std::fabs(static_cast<double>(b[i]))));
+                    worstMat = std::max(worstMat, rel);
+                    ++total;
+                    exact += a[i] == b[i] ? 1 : 0;
+                    if (rel > 1e-5) check(false, std::format("run {} cascade {} {}[{}]: gpu {:.9g} vs cpu {:.9g}", run, c, name, i, a[i], b[i]));
+                }
+            };
+            mat("view", &g.view[0][0], &r.view[0][0]);
+            mat("proj", &g.proj[0][0], &r.proj[0][0]);
+            mat("vp", &g.vp[0][0], &r.vp[0][0]);
+            mat("tex", &g.tex[0][0], &r.tex[0][0]);
+            for (int a = 0; a < 2; ++a) {
+                float gc, gp, rc, rp;
+                std::memcpy(&gc, &g.ext[a][0], 4);
+                std::memcpy(&gp, &g.ext[a][1], 4);
+                std::memcpy(&rc, &r.ext[a][0], 4);
+                std::memcpy(&rp, &r.ext[a][1], 4);
+                worstExt = std::max({worstExt, static_cast<double>(std::fabs(gc - rc)) / std::max(1.0f, rc), static_cast<double>(std::fabs(gp - rp)) / std::max(1.0f, rp)});
+                check(g.ext[a][2] == r.ext[a][2], std::format("run {} cascade {} axis {}: calm gpu {} vs cpu {}", run, c, a, g.ext[a][2], r.ext[a][2]));
+            }
+            check(std::fabs(g.info[2] - r.info[2]) <= 1e-4f * std::max(1.0f, r.info[2]) && std::fabs(g.info[3] - r.info[3]) <= 1e-5f, std::format("run {} cascade {}: margin / sun gpu ({}, {}) vs cpu ({}, {})", run, c, g.info[2], g.info[3], r.info[2], r.info[3]));
+            // the table blocks: c0..c3 = the columns of view x projection, the rest the CPU table's block (slots 4..7 = blocks 0..3, 8..11 = blocks 4..7)
+            for (int blk : {c, c + 4}) {
+                const auto* gb = reinterpret_cast<const float*>(static_cast<const std::uint8_t*>(readCopy->map()) + blk * sf::kTableBlockBytes);
+                const std::uint32_t slot = blk < 4 ? 4u + static_cast<std::uint32_t>(blk) : 8u + static_cast<std::uint32_t>(blk - 4);
+                const auto* src = cpuTable.data() + slot * 640;
+                for (int k = 0; k < 4; ++k) {
+                    for (int row = 0; row < 4; ++row) check(gb[k * 4 + row] == g.vp[row][k], std::format("run {} table block {} c{}[{}]", run, blk, k, row));
+                }
+                check(std::memcmp(gb + 16, src + 64, 640 - 64) == 0, std::format("run {} table block {}: the rest is not the CPU table's", run, blk));
+            }
+        }
+        check(worstBox <= 2e-3, std::format("run {}: box differs by {} from the CPU fit", run, worstBox));
+        // the state buffer after the run (runs 0 / 1 use it)
+        if (run < 2) {
+            for (int i = 0; i < 4; ++i) {
+                if (ref.c[i].info[1] == static_cast<float>(sf::kInvalid) || ref.c[i].info[1] != 0.0f) continue;
+                check(std::memcmp(gs + i * 8, ref.c[i].ext, 32) == 0, std::format("run {} cascade {}: the state buffer", run, i));
+            }
+            std::memcpy(cpuState, next, sizeof cpuState);
+        }
+        std::printf("  sdsm fit run %d: worst box difference %.3g, matrix %.3g (relative; %d of %d elements bit-identical), extent %.3g; cascades: %.0f %.0f %.0f %.0f (fail codes)\n", run, worstBox, worstMat,
+                    exact, total, worstExt, gpu.c[0].info[1], gpu.c[1].info[1], gpu.c[2].info[1], gpu.c[3].info[1]);
+        if (run == 0) {
+            check(gpu.c[0].info[0] == 1.0f && gpu.c[1].info[0] == 1.0f && gpu.c[2].info[0] == 1.0f, "run 0: cascades 0..2 are fitted");
+        }
+        for (int c = 0; c < 4; ++c) {
+            if (ref.c[c].info[1] == static_cast<float>(sf::kInvalid)) continue;  // (an invalid cascade's result is not written)
+            for (int k = 0; k < 4; ++k) flat.push_back(gpu.c[c].info[k]);
+            for (int k = 0; k < 4; ++k) flat.push_back(gpu.c[c].lo[k]);
+            for (int k = 0; k < 4; ++k) flat.push_back(gpu.c[c].hi[k]);
+            for (int k = 0; k < 16; ++k) flat.push_back(gpu.c[c].proj[k / 4][k % 4]);
+            for (int k = 0; k < 16; ++k) flat.push_back(gpu.c[c].tex[k / 4][k % 4]);
+        }
+    }
+    crossCheck(dev, "sdsm fit", flat, 1e-3f);
+    std::printf("[%s] %s: %s\n", rhi::backendName(dev.caps().backend), label, failures == before ? "PASS" : "FAIL");
+}
+
 int run(rhi::Device& dev) {
     failures = 0;
     Harness h(dev);
@@ -1262,6 +1491,7 @@ int run(rhi::Device& dev) {
     testScene(h);
     testReferences(h);
     testOpaqueFirst(h);
+    testSdsmFit(h);
     return failures;
 }
 
