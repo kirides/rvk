@@ -3341,15 +3341,16 @@ RendererSettings registerRendererSettings(Registry& reg) {
     });
     r.prefetchStride = &reg.add({
         .key = "debug.prefetch_stride",
-        .label = "Cache-in walk every n-th frame",
+        .label = "Cache-in walk every n-th frame (0 = auto)",
         .category = "Debug views",
         .tab = kTabDebug,
         .description = "The game walks its whole scene tree every frame to load and unload objects around the camera. Every n-th "
                        "frame (and whenever the camera moved a metre) is enough: objects at the edge of their range appear or "
-                       "vanish up to n - 1 frames later. 1 = every frame, to compare.",
+                       "vanish up to n - 1 frames later. 1 = every frame. 0 = auto: every frame in Full (nothing "
+                       "appears late), every 4th frame in Wrapper.",
         .type = Type::Int,
-        .defaultValue = 4,
-        .min = 1,
+        .defaultValue = 0,
+        .min = 0,
         .max = 8,
         .flags = Flag::Debug,
         .page = "Debug", .section = "Renderer internals",

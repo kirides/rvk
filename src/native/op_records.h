@@ -73,8 +73,8 @@ struct Stamp {
 // fade-derived value: WS33 serves it live too (DrawRec::maskFading, liveMask, the derivation signature), so the class stands for every op. RVK_FADE_STAMP=0 = the exact bits (A/B)
 inline std::uint32_t fadeStampBits(float fade) {
     static const bool exact = [] {
-        const char* v = std::getenv("RVK_FADE_STAMP");
-        return v != nullptr && v[0] == '0';
+        char v[8];  // (the Win32 environment, not the CRT's getenv copy)
+        return GetEnvironmentVariableA("RVK_FADE_STAMP", v, sizeof(v)) != 0 && v[0] == '0';
     }();
     return std::bit_cast<std::uint32_t>(exact ? fade : (fade >= 1.0f ? 1.0f : 0.5f));
 }

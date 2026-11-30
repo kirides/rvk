@@ -9,12 +9,15 @@
 #include <cstdint>
 #include <cstdlib>
 
+extern "C" __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA(const char* name, char* buffer, unsigned long size);
+
 namespace rvk {
 
 inline std::uint32_t ws37Off() {
     static const std::uint32_t mask = [] {
-        const char* v = std::getenv("RVK_WS37_OFF");
-        return v == nullptr ? 0u : static_cast<std::uint32_t>(std::strtoul(v, nullptr, 10));
+        // (the Win32 environment: [debug] environment / run.ps1 -Environment entries are set with SetEnvironmentVariableW in DllMain, which the CRT's getenv copy does not see)
+        char v[16];
+        return GetEnvironmentVariableA("RVK_WS37_OFF", v, sizeof(v)) != 0 ? static_cast<std::uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
     }();
     return mask;
 }

@@ -1003,8 +1003,14 @@ bool HalDevice::create(const Options& options, const eCAPIDevice::eSAPIStartPara
         reg.onChange(*rs.streamStats, [](const settings::Setting& s) { engine::loadaccel::setStats(static_cast<int>(s.asInt())); }, this);
     }
     if (rs.prefetchStride != nullptr) {
-        engine::lod::setPrefetchStride(static_cast<int>(rs.prefetchStride->asInt()));
-        reg.onChange(*rs.prefetchStride, [](const settings::Setting& s) { engine::lod::setPrefetchStride(static_cast<int>(s.asInt())); }, this);
+        // debug.prefetch_stride: 0 = auto (Full: every frame, so no entity appears / vanishes late; Wrapper: every 4th frame like before), 1..8 forces a stride
+        auto applyWalk = [this, stride = rs.prefetchStride] {
+            const int want = static_cast<int>(stride->asInt());
+            engine::lod::setPrefetchStride(want > 0 ? want : (renderMode() == RenderMode::Full ? 1 : 4));
+        };
+        applyWalk();
+        reg.onChange(*rs.prefetchStride, [applyWalk](const settings::Setting&) { applyWalk(); }, this);
+        if (rs.rendererMode != nullptr) reg.onChange(*rs.rendererMode, [applyWalk](const settings::Setting&) { applyWalk(); }, this);
     }
     if (options.overlay && dev_.presentValid()) {
         overlay_ = std::make_unique<overlay::Overlay>();

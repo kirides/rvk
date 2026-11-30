@@ -269,6 +269,21 @@ constexpr float kWalkMoveSq = 100.0f * 100.0f;  // 1 m (world units are cm)
 // edge of their cache-in sphere appear or vanish up to stride - 1 frames later; a camera that moved a metre walks at once.
 void detourCacheEntities(void* self, const float* center, std::uint8_t slot, bool walkRange, bool walkCache) {
     const int stride = g_prefetchStride.load(std::memory_order_relaxed);
+    struct Tally {
+        std::uint64_t calls = 0, walked = 0;
+        std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+    };
+    static Tally tally;  // render thread only (OnPreRender)
+    if (walkRange || walkCache) ++tally.calls;
+    if (const auto now = std::chrono::steady_clock::now(); now - tally.last >= std::chrono::seconds(5)) {
+        // latency proof: 1.00 walks per call = the cache-in spheres are evaluated for this frame's camera (stride 1)
+        if (tally.calls != 0) {
+            spdlog::info("engine: cache-in walk (5 s): {} calls, {} walked ({:.2f} per call), stride {}", tally.calls, tally.walked,
+                         static_cast<double>(tally.walked) / static_cast<double>(tally.calls), stride);
+        }
+        tally.calls = tally.walked = 0;
+        tally.last = now;
+    }
     if (stride > 1 && center != nullptr && (walkRange || walkCache) && !g_walkNext.load(std::memory_order_relaxed) &&
         ++g_sinceWalk < stride) {
         const float dx = center[0] - g_walkCenter[0], dy = center[1] - g_walkCenter[1], dz = center[2] - g_walkCenter[2];
@@ -277,6 +292,7 @@ void detourCacheEntities(void* self, const float* center, std::uint8_t slot, boo
             return;
         }
     }
+    if (walkRange || walkCache) ++tally.walked;
     g_sinceWalk = 0;
     g_walkNext.store(false, std::memory_order_relaxed);
     if (center != nullptr) std::memcpy(g_walkCenter, center, sizeof(g_walkCenter));

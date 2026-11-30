@@ -61,8 +61,8 @@ void Device::clusterApply(std::uint32_t type, std::int32_t baseVertex, std::uint
         if (vbytes > (96ull << 20) || static_cast<std::uint64_t>(primitives) * 12 > (96ull << 20)) return;
         const std::uint32_t firstVertex = static_cast<std::uint32_t>(baseVertex + static_cast<std::int64_t>(minIndex));
         static const bool rawJob = [] {
-            const char* v = std::getenv("RVK_CLUSTER_RAW");  // WS32 A/B knob: 0 = the former conversion on the engine thread
-            return v == nullptr || v[0] != '0';
+            char v[8];  // WS32 A/B knob: 0 = the former conversion on the engine thread (the Win32 environment, not the CRT's getenv copy)
+            return GetEnvironmentVariableA("RVK_CLUSTER_RAW", v, sizeof(v)) == 0 || v[0] != '0';
         }();
         if (rawJob) {
             // WS32: only the two copies are made here (uninitialised memory, no zero fill); the worker converts them (ClusterStore::buildOne)
