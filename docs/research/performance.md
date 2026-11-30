@@ -810,7 +810,7 @@ light list) / 0 % (equal illumination object) draws: every tree has its own illu
 
 Update (2026-11-04, gpu-scene.md 9.4): ceiling experiments for a GPU-driven tree path: one draw per tree op (picture changing) -0.98 ms; exact merge (same light list / limit; what a draw index + per-instance light fetch can do) -0.17 ms (1,290 -> 1,245 draws).
 
-## 27. Sky cube refresh interval in Full (2026-11-04)
+## 27. Sky cube refresh interval in Full (2026-11-04; superseded 2026-11-30: latency item 4, see the end of this section)
 
 With the enhanced water on (player default) the engine's sky cube (5 faces: 20 draws per frame, composition 0.33 + `issue()` 0.25 ms in Full) was redrawn whole every frame (ocean.md 9.8: its own refresh is one face per ~10 s, which left lightning flashes baked into some faces).
 `debug.sky_cube_interval` (Debug, ms, default 100, 0 = every frame; **applies in Full only**, Wrapper keeps the per-frame refresh) refreshes the whole cube every 100 ms of wall time instead; in between the detour resets the engine's timer and calls its own function, which then
@@ -819,6 +819,8 @@ Paired timing (player defaults, savegame lod 2x, `-Perf` CPU, 2 pairs): Vulkan F
 information: 4.855 -> 4.67; not shipped, Wrapper stays the faithful mode.) Pictures: `water-compare -Mode full` interval 0 vs 100 on `beach_night_storm` (thunder, clock running), `sea_horizon`, `beach_sun`: no cube seam, differences are the running clock's waves / lightning timing.
 
 Remaining Full - Wrapper after this (profile of the same run, ms per frame inclusive): shadow-map path 0.90 (engine 0.9 of which our ops ~0.3), effect units 0.42 (`effectBegin`, composition 0.20, `issueLean` 0.18), trees 1.8, static 0.84, vegetation 0.4 (0.1 - 0.16 Full-only).
+
+**Latency item 4 (2026-11-30): Full refreshes the cube every frame again.** The 10 Hz stride left lightning / sun / clouds / time of day up to 0.1 s late in the reflections. Design (a), every frame like Wrapper: "unchanged" cannot be proven exactly from engine state (the cube depends on the weather / sky parameters, the sun and moon, the lightning light, the camera's sky transform and the clock, all inside the engine's sky object), and a missed change would be a stale picture. The detour's interval is now 0 by default; the old stride is only the hidden env switch `RVK_SKY_CUBE_MS=<ms>` (read once, Full only; for the final perf evaluation: it saves ~0.45 ms CPU per frame, numbers above). The `debug.sky_cube_interval` setting stays removed (`kRemovedSettings`). Counter: rvk.log `native: stages (5 s)` ends with `sky_cube(refreshes=N skipped=M faces=F)` (Full: refreshes = frames, skipped 0, faces = 5 x refreshes).
 
 ## 28. Table lighting in Full (2026-11-05, gpu-scene.md 9.8)
 

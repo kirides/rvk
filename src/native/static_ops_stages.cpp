@@ -9,6 +9,7 @@
 
 #include "core/settings.h"
 #include "enh/rt_scene.h"
+#include "engine/scene_hooks.h"
 #include "gpuscene/cluster_table.h"
 #include "gpuscene/owned_compact.h"
 #include "native/f10_request.h"
@@ -269,6 +270,16 @@ void StaticOps::stagesReport() {
     // S-1a: the HLSL ubershader (debug.ubershader; the owned-shader line holds the per-kind counts)
     const bool uberSetting = settingOn(rs.ubershader), uberCode = dev_.ubershader();
     line += std::format(" ubershader={}", uberCode == uberSetting ? (uberCode ? "active(HLSL material shaders)" : "inactive(setting off)") : "INCONSISTENT(setting vs code)");
+    // latency item 4: the sky environment cube (5 faces per refresh) is refreshed every frame in Full; RVK_SKY_CUBE_MS=<ms> brings back the old stride
+    {
+        static std::uint64_t lastR = 0, lastS = 0, lastF = 0;
+        const engine::scene::SkyCubeStats sc = engine::scene::skyCubeStats();
+        const std::uint64_t faces = dev_.skyCubeFaces();
+        line += std::format(" sky_cube(refreshes={} skipped={} faces={})", sc.refreshed - lastR, sc.skipped - lastS, faces - lastF);
+        lastR = sc.refreshed;
+        lastS = sc.skipped;
+        lastF = faces;
+    }
     spdlog::info("native: stages (5 s):{}", line);
 }
 

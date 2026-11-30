@@ -383,10 +383,21 @@ constexpr std::size_t kSkyCubeTimer = 0x3b8;
 constexpr std::size_t kSkyCubePeriod = 0x3bc;
 constexpr int kSkyCubeFacesPerCycle = 5;
 
-std::atomic<int> g_skyCubeIntervalMs{100};
+// Latency item 4: Full refreshes the whole cube every frame too (0 ms), so a lightning flash / the sun / the clouds reach the
+// reflections in the same frame. The old 10 Hz stride stays behind the hidden env switch RVK_SKY_CUBE_MS=<ms> (final perf
+// evaluation only: the cube costs ~0.45 ms CPU per refresh, performance.md 27).
+int skyCubeEnvMs() {
+    static const int ms = [] {
+        // (the Win32 environment: the CRT's copy does not see variables the launcher sets after the process started)
+        char v[32] = {};
+        return GetEnvironmentVariableA("RVK_SKY_CUBE_MS", v, sizeof(v)) != 0 ? std::max(0, std::atoi(v)) : 0;
+    }();
+    return ms;
+}
+std::atomic<int> g_skyCubeIntervalMs{-1};  // -1 = RVK_SKY_CUBE_MS (default 0 = every frame)
 std::atomic<bool> g_skyCubeFull{false};  // the stride is a Full mode feature: Wrapper keeps the whole cube current every frame
 std::int64_t g_skyCubeLastRefresh = 0;  // steady_clock ns of the last whole-cube refresh
-std::uint64_t g_skyCubeSkipped = 0, g_skyCubeRefreshed = 0;
+std::atomic<std::uint64_t> g_skyCubeSkipped{0}, g_skyCubeRefreshed{0};
 
 bool detourSkyCube(void* sky, void* image) {
     ViewScope scope(View::SkyCube, Pass::Sky, "UpdateSkydomeEnvCubemap");
@@ -394,18 +405,27 @@ bool detourSkyCube(void* sky, void* image) {
     if (d == nullptr || !d->skyCubeEveryFrame() || sky == nullptr || image == nullptr) return g_skyCube.original(sky, image);
     auto* timer = reinterpret_cast<float*>(static_cast<char*>(sky) + kSkyCubeTimer);
     const float period = *reinterpret_cast<const float*>(static_cast<char*>(sky) + kSkyCubePeriod);
-    const int intervalMs = g_skyCubeFull.load(std::memory_order_relaxed) ? g_skyCubeIntervalMs.load(std::memory_order_relaxed) : 0;
+    int intervalMs = 0;
+    if (g_skyCubeFull.load(std::memory_order_relaxed)) {
+        intervalMs = g_skyCubeIntervalMs.load(std::memory_order_relaxed);
+        if (intervalMs < 0) intervalMs = skyCubeEnvMs();
+    }
+    static bool noted = false;
+    if (!noted) {
+        noted = true;
+        spdlog::info("scene: sky cube refresh interval {} ms (Full {}, RVK_SKY_CUBE_MS {})", intervalMs, g_skyCubeFull.load(), skyCubeEnvMs());
+    }
     if (intervalMs > 0) {
         const std::int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         if (g_skyCubeLastRefresh != 0 && now - g_skyCubeLastRefresh < static_cast<std::int64_t>(intervalMs) * 1000000) {
             // not due: the engine's own call with its timer reset takes the "not expired" path (draws nothing, its natural result)
             *timer = 0.0f;
-            ++g_skyCubeSkipped;
+            g_skyCubeSkipped.fetch_add(1, std::memory_order_relaxed);
             return g_skyCube.original(sky, image);
         }
         g_skyCubeLastRefresh = now;
-        ++g_skyCubeRefreshed;
     }
+    g_skyCubeRefreshed.fetch_add(1, std::memory_order_relaxed);
     if (!(*timer > period)) *timer = std::max(period, 0.0f) + 1.0f;
     bool r = true;
     const std::uint64_t start = d->skyCubeFaces();
@@ -1051,6 +1071,10 @@ const char* currentLabel() {
 }
 
 void setSkyCubeFullMode(bool full) { g_skyCubeFull.store(full, std::memory_order_relaxed); }
+
+SkyCubeStats skyCubeStats() {
+    return {g_skyCubeRefreshed.load(std::memory_order_relaxed), g_skyCubeSkipped.load(std::memory_order_relaxed)};
+}
 
 void setSkyCubeIntervalMs(int ms) {
     g_skyCubeIntervalMs.store(std::max(0, ms), std::memory_order_relaxed);
