@@ -8,7 +8,7 @@
 //   most frequent non-zero set) and the point lights (g_PointLights, deduplicated).
 // * P1 probes: 3 camera-centred cascades of 32 x 16 x 32 probes (1.5 / 3 / 6 m), scrolling toroidally (a probe keeps its
 //   absolute cell as a key; lookups ignore probes whose key is not the cell they expect). A budget of probes per frame
-//   (new cells first, then round robin) is traced at AfterOpaque after the RT scene (shaders/gi/gi_trace.comp: 64 rays,
+//   (new cells first, then round robin) is traced at AfterDepthPrepass after the RT scene (this frame's TLAS; before the solid pass) (shaders/gi/gi_trace.comp: 64 rays,
 //   hits lit like the engine's materials: sun + a point light with shadow rays + the probes themselves = multi-bounce;
 //   misses = the engine's outdoor ambient as radiance) and blended (gi_blend.comp: L2 SH in the engine's register layout,
 //   octahedral depth moments, hysteresis, inside-geometry flag). Header per frame: Device::setGiHeader (FrameBlock::gi).
@@ -183,7 +183,7 @@ private:
     void selectProbes(std::vector<std::uint32_t>& out, std::uint32_t budget);
     void pickLight();
     void logStats(std::uint32_t probes);
-    // stage C: the screen probes after the z pre-pass (this frame's depth, the RT scene built there), with the last update's
+    // stage C: the screen probes after the z pre-pass (this frame's depth, the RT scene built there), with this frame's update's
     // light and volume
     void recordScreen(d3d9::PassContext& ctx);
     // gi.reference: the reference path tracer (right after the screen probes, same depth / RT scene / light) and its view
@@ -242,6 +242,12 @@ private:
 
     // the frame's light (P0): tallies of this frame's draws, the light in use
     std::uint64_t tallyFrame_ = 0;
+    // update order proof (rtgi.md 29): the memory epoch of the last update, where it ran, counters over the 5 s interval
+    std::uint64_t updatedEpoch_ = 0, hemiCallsAtUpdate_ = 0;
+    d3d9::inject::Point updatedAtPoint_ = d3d9::inject::Point::AfterDepthPrepass;
+    std::uint64_t consumedSame_ = 0, consumedStale_ = 0, updatedLate_ = 0, hemiChanged_ = 0, hemiCalledAfter_ = 0, screenSame_ = 0, screenStale_ = 0;
+    bool sunFromLight_ = false;
+    float sunDrawDot_ = 0.0f;
     std::vector<AmbientTally> ambient_;
     std::vector<SunTally> sun_;
     std::vector<Light> lights_;

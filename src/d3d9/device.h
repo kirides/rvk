@@ -1943,13 +1943,13 @@ public:
     bool gbufferActive() const { return gbuf_.active; }
     // the G-buffer was written in this frame's main view (its contents are this frame's)
     bool gbufferWritten() const { return gbufWrittenFrame_ == frameValue() && gbufWrittenFrame_ != 0; }
-    // FrameBlock::ao (shader/abi.h): last frame's AO image for the material shaders' Gbuffer variants
+    // FrameBlock::ao (shader/abi.h): this frame's AO image (GTAO at AfterDepthPrepass) for the material shaders' Gbuffer variants
     void setFrameAo(const std::array<std::uint32_t, 4>& ao) {
         if (ao_ == ao) return;
         ao_ = ao;
         frameAddr_ = {};
     }
-    // FrameBlock::sgi: last frame's screen probe GI ratio (enh/gi)
+    // FrameBlock::sgi: this frame's screen probe GI ratio (enh/gi, computed after the z pre-pass)
     void setFrameSgi(const std::array<std::uint32_t, 4>& sgi) {
         if (sgi_ == sgi) return;
         sgi_ = sgi;

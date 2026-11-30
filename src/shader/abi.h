@@ -266,21 +266,21 @@ struct FrameBlock {
     // the GI probe volume (enh/gi, docs/research/rtgi.md 5; GLSL shaders/include/rvk_gi.glsl): its header's device address
     // (low, high), kFrameGi* flags, 0
     std::uint32_t gi[4];
-    // ambient occlusion of the previous frame (enh/gbuffer GTAO, docs/research/rtgi.md 10): bindless t2D slot (R8 / R16F,
+    // ambient occlusion of this frame (enh/gbuffer GTAO at AfterDepthPrepass, docs/research/rtgi.md 10): bindless t2D slot (R8 / R16F,
     // the scene target's size), bindless sampler, kFrameAo* flags, strength (float bits); the material shaders' GBuffer
     // variant reprojects it with the previous camera and scales the ambient by it
     std::uint32_t ao[4];
-    // the screen probes' GI ratio of the previous frame (enh/gi, rtgi.md 11): bindless t2D slot (RGBA16F at the scene size:
+    // the screen probes' GI ratio of this frame (enh/gi, rtgi.md 11): bindless t2D slot (RGBA16F at the scene size:
     // rgb the factor on the DDGI irradiance, a = covered), bindless sampler, kFrameSgi* flags, the slot of the second image (RGBA16F: rgb
     // the directional correction, a = history count; 0 = none); this frame's, computed after the z pre-pass
     std::uint32_t sgi[4];
 };
 static_assert(sizeof(FrameBlock) == 976);
 inline constexpr std::uint32_t kFrameSgiHalf = 2u;   // the sgi images have half the scene's size (low bandwidth mode): texel i = pixel 2 i
-inline constexpr std::uint32_t kFrameSgiValid = 1u;  // sgi holds last frame's screen probe image
+inline constexpr std::uint32_t kFrameSgiValid = 1u;  // sgi holds this frame's screen probe image
 inline constexpr std::uint32_t kFrameGiValid = 1u;  // gi holds a volume header
-inline constexpr std::uint32_t kFrameAoValid = 1u;  // ao holds last frame's AO image
-inline constexpr std::uint32_t kFrameRtValid = 1u;  // rtScene holds this frame's TLAS (built at AfterOpaque)
+inline constexpr std::uint32_t kFrameAoValid = 1u;  // ao holds this frame's AO image
+inline constexpr std::uint32_t kFrameRtValid = 1u;  // rtScene holds this frame's TLAS (built at AfterDepthPrepass, AfterOpaque without a z pre-pass)
 inline constexpr std::uint32_t kFrameCameraValid = 1u;      // this frame's main camera
 inline constexpr std::uint32_t kFrameCameraPredicted = 2u;  // the previous frame's (no main view yet this frame)
 inline constexpr std::uint32_t kFramePrevValid = 4u;        // the prev* fields hold the frame before
