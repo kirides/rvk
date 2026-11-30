@@ -499,7 +499,7 @@ spot look the same (wind phase differs between runs; `rvk-work\scratch\lat8\cmp.
 Perf (RisenTest.exe -Perf, one ~35 s window each, noisy, not gated): rt.scene CPU 0.49 -> 0.65 ms, engine+HAL 9.5 -> 10.3 ms, GPU 7.26 -> 7.18 ms, interval p50 8.9 -> 9.7 ms.
 Open: `rvk_tests.exe` vanished after linking on this machine (not run); `shadows.debug=rt_term` not examined.
 
-## 17. Player report: bright flat edge lines indoors with RT shadows (2026-11-30, NOT reproduced)
+## 17. Player report: bright flat edge lines indoors with RT shadows (2026-11-30, reproduced + fixed)
 
 Report (Wrapper, `shadows.rt = near`, quality low, fit engine, 1024 maps): in a dark storeroom, looking toward the door to the sunlit outside,
 corners / plank edges / barrels / the hero's shirt and shield rim turn bright as in direct sun; another direction is dark.

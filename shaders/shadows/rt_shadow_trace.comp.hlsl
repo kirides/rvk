@@ -52,7 +52,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             // that dip into it made an interleaved-gradient-noise comb along every terminator
             // ... but only at the terminator (the sun within ~6 degrees of the tangent plane): a surface facing away from the sun
             // is self-shadowed, not lit. Counting it lit left the darkening to the material's N.L with its interpolated / bump
-            // normals, so creases, bevels and silhouette pixels (and the hero's top) took the full sun indoors (rt-shadows.md 15)
+            // normals, so creases, bevels and silhouette pixels (and the hero's top) took the full sun indoors (rt-shadows.md 17)
             if (dot(dir, N) < 0.02) {
                 sum += dot(L, N) > -0.1 ? 1.0 : 0.0;
                 continue;
