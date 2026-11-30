@@ -49,7 +49,9 @@ void Device::endRendering() {
         if (scopeSecondary_) finishSecondaryScope();
         game_->endScope();  // (the backend ends the scope: waits for + executes the chunks, rebinds the frame's state)
         rendering_ = false;
-        if (game_->timestampsEnabled()) {
+        const bool parked = scopeParked_;  // (a parked scope emits nothing now: flushParked marks the time it runs)
+        scopeParked_ = false;
+        if (game_->timestampsEnabled() && !parked) {
             const std::uint32_t slot = game_->frameSlot();
             std::string label;
             if (game_->timestampDetails(slot)) {
@@ -191,7 +193,13 @@ bool Device::beginRendering(const ScopeClear* clear) {
         }
     }
     scopeSecondary_ = wantSecondaryScope();
-    game_->beginScope(ri, scopeSecondary_);  // (the backend transitions + views the attachments, secondary contents when threaded)
+    scopeParked_ = scopeSecondary_ && parkScope();
+    ri.parked = scopeParked_;
+    game_->beginScope(ri, scopeSecondary_);  // (the backend transitions + views the attachments, secondary contents when threaded; a parked scope: held)
+    if (scopeParked_) {
+        ++parkedPending_;
+        ++parkStats_.parked;
+    }
     rendering_ = true;
     ++stats_.renderPasses;
     ++stats_.totalRenderPasses;
@@ -215,6 +223,7 @@ bool Device::prepareTextures() {
         if (t == nullptr || t->isNull() || isTarget(t)) {
             continue;  // unbound, or a feedback loop (undefined in D3D9): the default texture is sampled
         }
+        parkGuard(t);
         const bool ready = !t->pending_ && t->layout() == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         if (ready) {
             t->lastUseFrame_ = frame;
@@ -252,6 +261,7 @@ bool Device::ownedTextureNeedsPrep(const Texture* t) const {
 }
 
 void Device::ownedPrepTexture(Texture* t) {
+    parkGuard(t);
     if (!ownedTextureNeedsPrep(t)) return;
     const std::uint64_t frame = frameValue();
     if (t->lastUseFrame_ != frame && !t->isRenderTarget() && !t->isDepth()) {
@@ -266,6 +276,7 @@ void Device::ownedPrepTexture(Texture* t) {
 
 std::uint32_t Device::sampleSlot2D(Texture* t) {
     // (prepareTextures + the block's tex[] rule of prepareDraw for a 2D sampler: a feedback loop / unbound / unusable texture = the default texture)
+    parkGuard(t);
     if (t != nullptr && !t->isNull()) {
         if (ownedTextureNeedsPrep(t)) {
             ownedPrepTexture(t);
@@ -1309,6 +1320,7 @@ bool Device::prepareDraw(std::uint32_t primitiveType, const DrawGeom& geom) {
         // are not allowed inside a rendering scope
         for (Texture* t : rep.sampled) {
             if (t == nullptr || t->isNull()) continue;
+            parkGuard(t);
             if (t->pending_ || t->layout() != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
                 endRendering();
                 t->prepareForSampling(frameList());

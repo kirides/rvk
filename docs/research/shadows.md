@@ -271,3 +271,69 @@ force while RT shadows are on. Proof: rvk.log `engine: shadow cascades (5 s): N 
 animation, not cascade capture); `rt: scene: cascade trees` 8.4-8.8 k captured per interval. Picture: before / after (forced 2 vs auto) differ by the same amount as two
 runs of the same setting (wind phase; mean abs 3.7 vs 3.8 on 0-255), `native.picture_check` reports NO DATA / UNRELIABLE (scene moves) in both arms. Perf (not gated, one outdoor
 spot, Full, RisenTest.exe, noisy between runs): frame p50 10.2 -> 8.1 ms in this pair (run-to-run noise dominates; the cascades are drawn twice as often, expect a small cost).
+
+
+## 10. Same-frame cascade fit: the plan, and S1 (parked cascade scopes, latency item 2, 2026-11-30)
+
+**The latency.** `shadows.fit = sdsm` fits each cascade's box from a depth reduction (8.9) that is read back late: the reduction of frame N is used at the cascade update of N+2 (age 1.7 - 2.0), so the margin
+(`sdsm::fit`) pays two frames of camera motion and the fit has motion / sun fallbacks (8.10). The cascades are drawn BEFORE the main view's z pre-pass (engine order: `RenderShadowMaps` / the cascade scopes, then
+`Execute`: BeginZPass .. EndZPass), so the depth they would be fitted to does not exist yet. Plan (Full only, Wrapper unchanged; four stages):
+
+- **S1 (built, this section): park Full's cascade scopes.** Record the cascade draws at the engine's time as today, but EXECUTE them on the GPU after the main z pre-pass, at AfterDepthPrepass before `rt.scene`
+  (TLAS build). No fit change, the picture is identical.
+- **S2:** a GPU port of `sdsm::fit` (+ the engine's `UpdateCamera` matrix build) at AfterDepthPrepass right after `shadows.sdsm` (pure function over plain inputs, 8.9) -> a GPU cascade block + a second GPU-written
+  view table for the cascade slots (4..7 / 8..11); a compare mode against the CPU fit.
+- **S3:** the owned cascade packets read the GPU table (`sp.views` per packet), the enhanced mask / soft passes read the GPU block; the CPU keeps writing the sphere box to the engine (a superset: the engine's
+  caster cull uses it), the GPU box is clamped inside it; a cascade with any composed draw in the frame stays on the CPU matrices.
+- **S4:** the same-frame margin (minimum: no motion term), drop the motion / sun fallbacks, rerun `mods/rvk_sdsmtest` turn / sun / cut.
+- **Known residual:** the shadow range (`sdsmRange`: sets the splits before the z pre-pass for the engine's CPU cull) stays on the read-back.
+
+### 10.1 S1 design
+
+**What is parked.** A rendering scope that is depth-only (no colour attachment) into a depth image whose role is `ShadowMap` (`ExecuteShadowMap` tags the DF24 / DF16 cascade maps; the terrain map and the point-light
+atlas have colour targets, so they are NOT parked: they are drawn where they were, by choice, they are not read by anything that needs the z pre-pass). `Device::parkScope()` (`d3d9/record.cpp`); from the second frame
+the cascade's clear scope is the same scope (the role persists), before that an ordinary one.
+
+**API** (`rhi/rhi.h`, `rhi/game_device.h`): `RenderingInfo::parked` (needs `secondary`); `GameDevice::parkedScopes()` / `replayParked()`. A parked `beginScope` stores the info and records NOTHING into the frame list
+(no transitions, clears, begin-rendering; D3D12: only the CPU RTV / DSV descriptors, the chunks record against them at once); `scopeChunk` / `scopeLabel` fill the scope's ordered item list, the chunks come from their own pool
+(the ordinary pool restarts at every scope end) and are recorded by the worker threads as before (`endScope` of a parked scope only helps record); `replayParked` emits the held scopes in order, each as the ordinary secondary scope
+it would have been (Vulkan `GameRecord::replayParked`: transition + `vkCmdBeginRendering` + `vkCmdExecuteCommands` + end; D3D12: `beginScopeAt` with the park-time descriptors: transitions, clears, capture pool states, bind,
+then close the main segment, append the chunk lists, reopen). Host-side layout / resource state (image layouts, D3D12 resource states, the capture pool state) therefore changes at REPLAY time. Parked scopes are always
+chunk scopes: `wantSecondaryScope()` is true for them with `debug.record_threads` off or fewer than 4 cores (the workers start for them).
+
+**Replay points** (`Device::flushParked(reason)`, counted per reason): the pass `shadows.cascade_park` at AfterDepthPrepass, order -150 (after `native.depth_z` -200, before `rt.scene` -100); fallbacks: any other inject point
+(the RT scene at AfterOpaque without a z pre-pass builds on the captures), `submitFrame` (menus, loading, a frame without a z pre-pass, mid-frame read-back flushes, screenshots), a read of a ShadowMap-role image (`parkGuard`:
+`prepareTextures`, `readable`, replacement `sampled` lists, `sampleSlot2D`, `StretchRect` source: the cascade map's host layout is the LAST frame's until replay, so a missing guard would read silently stale data), the release of
+such an image, switching the park off. `flushParked` ends the open scope first. Debug regions inside a parked scope stay in the frame list (their labels would otherwise be emitted at replay out of order with the begin /
+end calls around them: a validation error in the first version); the GPU timestamp mark of a parked scope is written at replay ("N parked cascade scopes"). Switch: Full only (`renderer.mode`, re-applied at run time);
+`RVK_CASCADE_PARK=0` = the immediate path (A/B), `=2` = park without the replay pass (debug: every frame takes the fallback flush at the mask's read of the maps). rvk.log every 5 s: `gpu: cascade park (5 s): N scopes
+parked, replayed at AfterDepthPrepass M (P passes); fallback flushes: ...`.
+
+**Hazards considered.** (a) Producers of what the cascade draws read (compaction dispatches in the upload list, ring args, view tables) are recorded earlier and are frame-persistent per packet: later execution is safe. (b)
+The vertex-capture writes of the cascade draws (characters `cap5`, trees, `dotCaptures`) must be complete before the TLAS build: the replay precedes `rt.scene`, other inject points flush. (c) The only readers of the cascade
+maps are the mask, the soft passes and the engine's post_SSM: all after AfterDepthPrepass or guarded. (d) Barriers other code records between the cascades and the z pre-pass go to the frame list at CPU time, i.e. BEFORE the
+parked scopes: they only prepare other (material) textures, never the cascade maps. (e) `rhi::Texture` pointers in the held `RenderingInfo`: the image's release flushes first.
+
+### 10.2 S1 result
+Measured 2026-11-30, private copy `risen-test-vk-lat2` (instance 15), Full, `shadows.enabled=true`, 1600x900:
+
+- **Counters.** Every frame parks the 3 cascade scopes and replays them in the one `shadows.cascade_park` pass: `gpu: cascade park (5 s)` e.g. `1200 scopes parked, replayed at AfterDepthPrepass 1200 (400 passes)`, all
+  fallback counters 0 over the 4 spots x 3 runs (no menu / loading frame parks anything: a frame without cascade scopes holds nothing). Park on vs `RVK_CASCADE_PARK=0` (shadow_inland_a / _b, harbour_docks): `native: owned
+  shadows` 100 % of the cascade ops owned both ways, DIFFERING 0, MISS 0, 0 `[error]`, `picture_check` no FAILED.
+- **Fallbacks exercised in the game** (`RVK_CASCADE_PARK=2`, no replay pass, `-Validation` + GPU-assisted): 1043 - 1167 scopes per 5 s all replayed by the `texture read` fallback (the mask's `readable()` of the maps,
+  375 flushes), 0 VUID, 0 errors. The unit test `rvk_d3d9test` case "parked cascade scopes (lat 2)" (both backends, `--validation`) covers the read fallback, the submit fallback and the switch-off flush; the other
+  reasons (inject point, release) are two-line guards, covered by reading, not by a run.
+- **Validation.** Vulkan GPU-assisted validation, spots beach_sun / jungle / harbour_night / pub_interior with `shadows.rt=near`, `gi.enabled=true`: 0 VUID, 0 errors (the first version had one: a
+  `vkCmdEndDebugUtilsLabelEXT` without its begin, from regions that straddled a parked scope; fixed, see above). Synchronization validation (`-SyncValidation`, beach_sun / pub_interior, `shadows.rt=near`): 0 hazards.
+  D3D12 (`-Api d3d12 -Validation`, `RVK_NO_GBV=1`, the 4 spots): 0 errors, no DRED, the debug layer's 14 messages are the same `CreateGraphicsPipelineState: DSV format ... depth test disabled` warnings as with
+  `RVK_CASCADE_PARK=0`; with GPU-based validation the D3D12 run is too slow for the scenario (~0.1 fps with the RT scene, the game exited before the result).
+- **Picture** (shadow_inland_a / _b, harbour_docks; median of 3-frame bursts, 2 runs per arm; mean abs difference on 0-255 / share of pixels differing by more than 24): park vs no park 8.6 / 12 %, 2.2 / 1.1 %, 0.47 /
+  0.02 %; the same arm against itself 10.3 / 16 % (park), 14.6 / 18 % (no park), 2.1 / 1.0 %, 2.5 / 2.0 %, 0.73 / 0.02 %, 0.25 / 0.01 %: park is inside the run-to-run noise (water, foliage).
+- **Captures** (jungle + beach_sun, `shadows.rt=near`, `gi.enabled=true`): `BLAS refits from this frame's capture` 67546 vs the previous frame's 509 with park (99.3 %), 69632 / 612 without (99.1 %);
+  characters from this frame's pose 3352 vs 2800 per interval, `cascade trees` 14274 vs 13151 captured of ~71 k draws seen: unchanged.
+- **Perf (recorded, not gated)**: 2 runs per arm, jungle + harbour_docks, `RisenTest.exe`, vsync off, private copy: frame interval p50 mean over the last 4 windows 7.36 / 6.96 ms with park vs 7.21 / 7.21 without
+  (noise, the scenario's windows span the spots' loads). The cascades' GPU work moves behind the z pre-pass; no new passes or barriers beyond one per replay.
+- **Gates**: `rvk_tests` 371 ok, `rvk_d3d9test --validation` (Vulkan and `--backend d3d12`) 0 failures / 0 validation errors, `rvk_rhitest --validation` (Vulkan, `--d3d12`) pass.
+
+**Open / not done.** The terrain shadow map and the point-light atlas stay immediate (S2 / S3 only need the sun cascades). Edge frames that were not driven in a game run: a quick-load (no savegame in the test
+copies) and a menu open / close: the menu and loading frames hold no cascade scopes and the generic fallbacks are the ones above. `shadows.sdsm` still reads the previous frames' reduction: S2 changes that.

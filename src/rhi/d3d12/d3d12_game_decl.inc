@@ -51,6 +51,8 @@
     void beginScope(const RenderingInfo& info, bool secondary) override;
     void endScope() override;
     void scopeChunk(DrawChunk&& chunk) override;
+    std::uint32_t parkedScopes() const override { return parkedCount_; }
+    void replayParked() override;
     void applyDrawPacket(const DrawPacket& packet) override;
     void scopeLabel(bool begin, const char* text) override;
     void invalidateRecordingState() override;

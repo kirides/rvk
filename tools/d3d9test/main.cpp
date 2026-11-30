@@ -453,6 +453,53 @@ void testDepthOnlyPass(Fixture& f) {
     f.dev.release(std::move(nullRt));
 }
 
+// latency item 2 (shadows.md 10): a sun cascade's scope (depth-only, ShadowMap-role depth image) is held and emitted later: at the next read of the map (here a
+// sampled draw = the fallback flush), at the submit, and by the replay pass at AfterDepthPrepass; under --validation every emitted layout / begin / end is checked
+void testParkedCascade(Fixture& f) {
+    TextureDesc nd;
+    nd.width = nd.height = 64;
+    nd.format = rhi::d3dfmt::NULLFMT;
+    nd.usage = USAGE_RENDERTARGET;
+    nd.pool = POOL_DEFAULT;
+    auto nullRt = f.dev.createTexture(nd);
+    TextureDesc dd = nd;
+    dd.format = rhi::d3dfmt::D24X8;
+    dd.usage = USAGE_DEPTHSTENCIL;
+    auto map = f.dev.createTexture(dd);
+    f.dev.tagImage(map.get(), scene::ImageRole::ShadowMap);
+    f.reset();
+    f.dev.setCascadePark(true);
+    const std::uint64_t parked0 = f.dev.parkedScopesTotal(), replayed0 = f.dev.parkReplayedTotal();
+    for (int pass = 0; pass < 3; ++pass) {
+        f.dev.setRenderTarget(0, nullRt->surface(0, 0));
+        f.dev.setDepthStencil(map->surface(0, 0));
+        f.dev.clear(CLEAR_ZBUFFER, 0, 1.0f, 0);
+        f.draw(quad(-1, -1, 0, 1, 0.3f, 0xFFFF0000));
+        f.dev.setRenderTarget(0, f.dev.backBuffer());
+        f.dev.setDepthStencil(f.dev.autoDepthStencil());
+        if (pass == 0) {
+            // the fallback at a read of the map: sampled by a draw
+            f.dev.setPixelShader(f.psTexture);
+            f.dev.setTexture(0, map.get());
+            f.draw(quad(-1, -1, 1, 1, 0.5f, 0xFFFFFFFF));
+            f.dev.setTexture(0, nullptr);
+            f.dev.setPixelShader(f.psColor);
+        } else if (pass == 1) {
+            f.draw(quad(-1, -1, 1, 1, 0.5f, 0xFF00FF00));  // nothing reads it: the capture's submit emits the scope
+            (void)capture(f.dev, "parked_cascade");
+        }  // pass 2: left held at the end: the next submit (Fixture::reset / teardown) emits it
+    }
+    f.dev.setCascadePark(false);  // (flushes what is held)
+    if (f.dev.parkedScopesTotal() - parked0 != f.dev.parkReplayedTotal() - replayed0 || f.dev.parkedScopesTotal() == parked0) {
+        std::printf("  FAIL parked cascade: %llu scopes held, %llu emitted\n", static_cast<unsigned long long>(f.dev.parkedScopesTotal() - parked0),
+                    static_cast<unsigned long long>(f.dev.parkReplayedTotal() - replayed0));
+        ++g_failures;
+    }
+    f.dev.tagImage(map.get(), scene::ImageRole::None);
+    f.dev.release(std::move(map));
+    f.dev.release(std::move(nullRt));
+}
+
 void testDxt1(Fixture& f) {
     // one DXT1 block per 4x4: colour0 = pure red (0xF800), colour1 = pure blue (0x001F), all indices 0 -> red
     TextureDesc d;
@@ -6800,7 +6847,7 @@ int main(int argc, char** argv) {
     const std::pair<const char*, std::function<void(Fixture&)>> cases[] = {
         {"clear", testClear},         {"raster rules", testRasterRules}, {"cull", testCull},
         {"depth", testDepth},         {"blend", testBlend},              {"alpha test", testAlphaTest},
-        {"stencil", testStencil}, {"scope clear", testScopeClear}, {"no-stencil depth", testNoStencilDepth}, {"depth-only pass without a pixel shader (S-6)", testDepthOnlyPass},     {"render to texture", testRenderToTexture}, {"dxt1", testDxt1},
+        {"stencil", testStencil}, {"scope clear", testScopeClear}, {"no-stencil depth", testNoStencilDepth}, {"depth-only pass without a pixel shader (S-6)", testDepthOnlyPass}, {"parked cascade scopes (lat 2)", testParkedCascade},     {"render to texture", testRenderToTexture}, {"dxt1", testDxt1},
         {"instancing", testInstancing}, {"retained instance stream (F7-1)", testRetainedInstanceStream}, {"own particles (F11)", testOwnParticles}, {"own gui records (F13 owned)", testOwnGuiRecords}, {"UP + scissor", testUpAndScissor}, {"stretch rect", testStretchRect},
         {"mip chain stretch rect", testMipChainStretchRect}, {"dynamic buffer", testDynamicBuffer}, {"dynamic buffer across frames", testDynamicBufferAcrossFrames},
         {"partial texture lock", testPartialLock}, {"lock after upload", testLockAfterUpload},

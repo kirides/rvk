@@ -325,6 +325,10 @@ void D3D12DeviceImpl::beginFrame(bool continuation) {
     uploadOpen_ = false;
     curUpload_ = nullptr;
     frameLists_.clear();
+    if (parkedCount_ != 0) {
+        spdlog::error("d3d12: {} parked scope(s) were never replayed before the frame ended (dropped)", parkedCount_);
+        parkedCount_ = parkedChunksUsed_ = 0;
+    }
     scope_ = {};
     openMainSegment();
 }
@@ -806,7 +810,40 @@ void D3D12DeviceImpl::clearIn(ID3D12GraphicsCommandList* cmd, const Scope& sc, c
 
 void D3D12DeviceImpl::clearAttachments(const ClearOp& op) { clearIn(curMain_, scope_, op); }
 
+D3D12DeviceImpl::ChunkEntry* D3D12DeviceImpl::newChunkEntry(std::vector<std::unique_ptr<ChunkEntry>>& pool, std::uint32_t& used) {
+    if (used == pool.size()) pool.push_back(std::make_unique<ChunkEntry>());
+    return pool[used++].get();
+}
+
 void D3D12DeviceImpl::beginScope(const RenderingInfo& info, bool secondary) {
+    if (info.parked && secondary) {
+        // held (docs/research/shadows.md 10): only the CPU descriptors are made now (the chunks record against them at once); the transitions, clears, the capture pool
+        // states and the main list's bind happen at replayParked
+        if (parkedCount_ == parked_.size()) parked_.emplace_back();
+        ParkedScope& p = parked_[parkedCount_++];
+        p.info = info;
+        p.chunks.clear();
+        p.scope = {};
+        p.scope.open = true;
+        p.scope.secondary = true;
+        p.scope.parked = true;
+        p.scope.colorCount = info.colorCount;
+        for (std::uint32_t i = 0; i < info.colorCount; ++i) {
+            const RenderingInfo::Attachment& a = info.color[i];
+            p.scope.rtv[i] = makeRtv(static_cast<D3DTexture&>(*a.texture), a.mip, a.layer);
+        }
+        if (info.depth.texture != nullptr) {
+            p.scope.dsv = makeDsv(static_cast<D3DTexture&>(*info.depth.texture), info.depth.mip, info.depth.layer);
+            p.scope.hasDepth = true;
+        }
+        scope_ = p.scope;
+        startRecordThreads();
+        return;
+    }
+    beginScopeAt(info, secondary, nullptr);
+}
+
+void D3D12DeviceImpl::beginScopeAt(const RenderingInfo& info, bool secondary, const Scope* pre) {
     // the capture pool: this frame's slot is written by the scope's vertex shaders, the previous frame's is read by them
     if (gameCaps_.vertexStores) {
         setCaptureState(curMain_, memSlot_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -822,13 +859,13 @@ void D3D12DeviceImpl::beginScope(const RenderingInfo& info, bool secondary) {
         const RenderingInfo::Attachment& a = info.color[i];
         auto& t = static_cast<D3DTexture&>(*a.texture);
         mainList_->transition(t, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        scope_.rtv[i] = makeRtv(t, a.mip, a.layer);
+        scope_.rtv[i] = pre != nullptr ? pre->rtv[i] : makeRtv(t, a.mip, a.layer);
         if (a.load == VK_ATTACHMENT_LOAD_OP_CLEAR) curMain_->ClearRenderTargetView(scope_.rtv[i], a.clear.float32, 0, nullptr);
     }
     if (info.depth.texture != nullptr) {
         auto& t = static_cast<D3DTexture&>(*info.depth.texture);
         mainList_->transition(t, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-        scope_.dsv = makeDsv(t, info.depth.mip, info.depth.layer);
+        scope_.dsv = pre != nullptr ? pre->dsv : makeDsv(t, info.depth.mip, info.depth.layer);
         scope_.hasDepth = true;
         if (info.depth.load == VK_ATTACHMENT_LOAD_OP_CLEAR) {
             const D3D12_CLEAR_FLAGS f = D3D12_CLEAR_FLAG_DEPTH | (hasStencil(t.desc().format) && info.stencil && info.stencilLoad == VK_ATTACHMENT_LOAD_OP_CLEAR ? D3D12_CLEAR_FLAG_STENCIL : static_cast<D3D12_CLEAR_FLAGS>(0));
@@ -842,15 +879,14 @@ void D3D12DeviceImpl::beginScope(const RenderingInfo& info, bool secondary) {
 
 void D3D12DeviceImpl::scopeChunk(DrawChunk&& chunk) {
     for (DrawPacket& p : chunk.packets) fixupPacket(p);
-    if (chunksUsed_ == chunkPool_.size()) chunkPool_.push_back(std::make_unique<ChunkEntry>());
-    ChunkEntry* e = chunkPool_[chunksUsed_++].get();
+    ChunkEntry* e = scope_.parked ? newChunkEntry(parkedPool_, parkedChunksUsed_) : newChunkEntry(chunkPool_, chunksUsed_);
     e->draw = std::move(chunk);
     e->slot = frameSlot_;
     e->scope = scope_;
     e->list = nullptr;
     e->binds = 0;
     e->done.store(false, std::memory_order_relaxed);
-    scopeChunks_.push_back(e);
+    (scope_.parked ? parked_[parkedCount_ - 1].chunks : scopeChunks_).push_back(e);
     if (recordThreads_.empty()) {
         e->done.store(true);
         return;
@@ -863,21 +899,32 @@ void D3D12DeviceImpl::scopeChunk(DrawChunk&& chunk) {
     if (recordSleepers_.load() != 0) recordCv_.notify_one();
 }
 
-void D3D12DeviceImpl::endScope() {
-    if (scope_.secondary) {
-        while (recordSelf_) {
-            ChunkEntry* e = nullptr;
-            {
-                const std::lock_guard lock(recordMutex_);
-                if (recordQueue_.empty()) break;
-                e = recordQueue_.front();
-                recordQueue_.pop_front();
-                recordPending_.fetch_sub(1, std::memory_order_release);
-            }
-            recordChunk(*recordSelf_, *e);
-            e->done.store(true, std::memory_order_release);
-            e->done.notify_all();
+// the engine thread records the chunks no worker has started on instead of idling
+void D3D12DeviceImpl::helpRecord() {
+    while (recordSelf_) {
+        ChunkEntry* e = nullptr;
+        {
+            const std::lock_guard lock(recordMutex_);
+            if (recordQueue_.empty()) break;
+            e = recordQueue_.front();
+            recordQueue_.pop_front();
+            recordPending_.fetch_sub(1, std::memory_order_release);
         }
+        recordChunk(*recordSelf_, *e);
+        e->done.store(true, std::memory_order_release);
+        e->done.notify_all();
+    }
+}
+
+void D3D12DeviceImpl::endScope() {
+    if (scope_.parked) {
+        helpRecord();  // (the items stay held until replayParked)
+        scope_ = {};
+        mainRec_.reset();
+        return;
+    }
+    if (scope_.secondary) {
+        helpRecord();
         closeMainSegment();  // everything recorded before the chunks (transitions, clears) runs first
         for (ChunkEntry* e : scopeChunks_) {
             while (!e->done.load(std::memory_order_acquire)) e->done.wait(false, std::memory_order_acquire);
@@ -891,6 +938,22 @@ void D3D12DeviceImpl::endScope() {
     scope_.open = false;
     scope_.secondary = false;
     mainRec_.reset();
+}
+
+// emits the held scopes in order, each as the ordinary secondary scope it would have been (transitions, clears, bind, chunks, end)
+void D3D12DeviceImpl::replayParked() {
+    if (scope_.parked) endScope();
+    for (std::uint32_t i = 0; i < parkedCount_; ++i) {
+        ParkedScope& p = parked_[i];
+        RenderingInfo info = p.info;
+        info.parked = false;
+        beginScopeAt(info, true, &p.scope);
+        scopeChunks_.swap(p.chunks);  // (no ordinary scope is open: scopeChunks_ is empty)
+        endScope();
+        p.chunks.clear();
+    }
+    parkedCount_ = 0;
+    parkedChunksUsed_ = 0;
 }
 
 void D3D12DeviceImpl::invalidateRecordingState() { mainRec_.reset(); }
@@ -1399,12 +1462,11 @@ void D3D12DeviceImpl::scopeLabel(bool begin, const char* text) {
     if (begin) beginEvent(l, text);
     else l->EndEvent();
     l->Close();
-    if (chunksUsed_ == chunkPool_.size()) chunkPool_.push_back(std::make_unique<ChunkEntry>());
-    ChunkEntry* e = chunkPool_[chunksUsed_++].get();
+    ChunkEntry* e = scope_.parked ? newChunkEntry(parkedPool_, parkedChunksUsed_) : newChunkEntry(chunkPool_, chunksUsed_);
     e->list = l;
     e->binds = 0;
     e->done.store(true, std::memory_order_relaxed);
-    scopeChunks_.push_back(e);
+    (scope_.parked ? parked_[parkedCount_ - 1].chunks : scopeChunks_).push_back(e);
 }
 
 // ---- the overlay's UI renderer: Dear ImGui's DX12 backend (third_party/imgui_dx12) --------------------------------------------

@@ -130,6 +130,12 @@ void GameRecord::init(Context& ctx, Frames& frames, Bindless& bindless) {
 // the slot's frame has completed (Frames::begin waited): its secondary command buffers can be recorded again
 void GameRecord::resetRecordPools(std::uint32_t slot) {
     scopeSecondary_ = false;
+    if (parkedCount_ != 0 || scopeParked_) {
+        spdlog::error("vk: {} parked scope(s) were never replayed before the frame ended (dropped)", parkedCount_);
+        for (std::uint32_t i = 0; i < parkedCount_; ++i) parked_[i].items.clear();
+        parkedCount_ = parkedChunksUsed_ = 0;
+        scopeParked_ = false;
+    }
     for (auto& t : recordThreads_) {
         vkResetCommandPool(ctx_->device(), t->pools[slot], 0);
         t->used[slot] = 0;
@@ -269,16 +275,23 @@ void GameRecord::stopRecordThreads() {
     chunkPool_.clear();
     chunksUsed_ = 0;
     scopeItems_.clear();
+    parked_.clear();
+    parkedPool_.clear();
+    parkedCount_ = parkedChunksUsed_ = 0;
     pipelines_.destroy();
+}
+
+GameRecord::ChunkEntry* GameRecord::newChunkEntry(std::vector<std::unique_ptr<ChunkEntry>>& pool, std::uint32_t& used) {
+    if (used == pool.size()) {
+        pool.push_back(std::make_unique<ChunkEntry>());
+        pool.back()->draw.packets.reserve(rhi::kChunkPackets);
+    }
+    return pool[used++].get();
 }
 
 // hand a chunk of packets to the backend: in scopeChunk order it is one scope item; a worker starts on it at once
 void GameRecord::scopeChunk(rhi::DrawChunk&& chunk) {
-    if (chunksUsed_ == chunkPool_.size()) {
-        chunkPool_.push_back(std::make_unique<ChunkEntry>());
-        chunkPool_.back()->draw.packets.reserve(rhi::kChunkPackets);
-    }
-    ChunkEntry* e = chunkPool_[chunksUsed_++].get();
+    ChunkEntry* e = scopeParked_ ? newChunkEntry(parkedPool_, parkedChunksUsed_) : newChunkEntry(chunkPool_, chunksUsed_);
     e->draw = std::move(chunk);
     e->slot = frames_->currentSlot();
     e->set = bindless_->set();
@@ -289,7 +302,7 @@ void GameRecord::scopeChunk(rhi::DrawChunk&& chunk) {
     ScopeItem item;
     item.kind = ScopeItem::Kind::Chunk;
     item.chunk = e;
-    scopeItems_.push_back(item);
+    (scopeParked_ ? parked_[parkedCount_ - 1].items : scopeItems_).push_back(item);
     if (recordThreads_.empty()) {
         e->done.store(true);  // no worker could be started (pool creation failed): the chunk's draws are dropped
         return;
@@ -306,27 +319,38 @@ void GameRecord::scopeLabel(bool begin, const char* text) {
     ScopeItem item;
     item.kind = begin ? ScopeItem::Kind::LabelBegin : ScopeItem::Kind::LabelEnd;
     if (begin) std::strncpy(item.text, text, sizeof(item.text) - 1);
-    scopeItems_.push_back(item);
+    (scopeParked_ ? parked_[parkedCount_ - 1].items : scopeItems_).push_back(item);
 }
 
-// end of a rendering scope: the engine thread takes the chunks no worker has started on and records them itself
-// instead of idling; then the scope's items (chunks, labels) are executed in order
+// the engine thread takes the chunks no worker has started on and records them itself instead of idling
+void GameRecord::helpRecord() {
+    while (recordSelf_) {
+        ChunkEntry* e = nullptr;
+        {
+            const std::lock_guard lock(recordMutex_);
+            if (recordQueue_.empty()) break;
+            e = recordQueue_.front();
+            recordQueue_.pop_front();
+            recordPending_.fetch_sub(1, std::memory_order_release);
+        }
+        recordChunk(*recordSelf_, *e);
+        e->done.store(true, std::memory_order_release);
+        e->done.notify_all();
+    }
+}
+
+// end of a rendering scope: help the workers, then the scope's items (chunks, labels) are executed in order. A parked scope only
+// helps: its items stay held until replayParked
 void GameRecord::endScope() {
+    if (scopeParked_) {
+        helpRecord();
+        scopeParked_ = false;
+        scopeSecondary_ = false;
+        return;
+    }
     VkCommandBuffer cmd = frames_->cmd();
     if (scopeSecondary_) {
-        while (recordSelf_) {
-            ChunkEntry* e = nullptr;
-            {
-                const std::lock_guard lock(recordMutex_);
-                if (recordQueue_.empty()) break;
-                e = recordQueue_.front();
-                recordQueue_.pop_front();
-                recordPending_.fetch_sub(1, std::memory_order_release);
-            }
-            recordChunk(*recordSelf_, *e);
-            e->done.store(true, std::memory_order_release);
-            e->done.notify_all();
-        }
+        helpRecord();
         VkCommandBuffer run[64];
         std::uint32_t runCount = 0;
         const auto flushRun = [&] {
@@ -361,7 +385,34 @@ void GameRecord::endScope() {
     }
 }
 
+// emits the held scopes in order, each as the ordinary secondary scope it would have been (transitions, begin, chunks + labels, end)
+void GameRecord::replayParked() {
+    if (scopeParked_) endScope();  // (the caller ends the open scope first; a leftover one is held like the others)
+    for (std::uint32_t i = 0; i < parkedCount_; ++i) {
+        ParkedScope& p = parked_[i];
+        rhi::RenderingInfo info = p.info;
+        info.parked = false;
+        beginScope(info, true);
+        scopeItems_.swap(p.items);  // (no ordinary scope is open: scopeItems_ is empty)
+        endScope();
+        p.items.clear();
+    }
+    parkedCount_ = 0;
+    parkedChunksUsed_ = 0;
+}
+
 void GameRecord::beginScope(const rhi::RenderingInfo& info, bool secondary) {
+    if (info.parked && secondary) {
+        // held: nothing is recorded into the frame's command buffer until replayParked
+        if (parkedCount_ == parked_.size()) parked_.emplace_back();
+        ParkedScope& p = parked_[parkedCount_++];
+        p.info = info;
+        p.items.clear();
+        scopeParked_ = true;
+        scopeSecondary_ = true;
+        startRecordThreads();  // (idempotent)
+        return;
+    }
     VkCommandBuffer cmd = frames_->cmd();
     VkRenderingAttachmentInfo colors[rhi::kMaxColorTargets]{};
     for (std::uint32_t i = 0; i < info.colorCount; ++i) {

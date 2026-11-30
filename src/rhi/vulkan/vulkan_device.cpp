@@ -717,6 +717,8 @@ public:
         record_.endScope();
     }
     void scopeChunk(rhi::DrawChunk&& chunk) override { record_.scopeChunk(std::move(chunk)); }
+    std::uint32_t parkedScopes() const override { return record_.parkedScopes(); }
+    void replayParked() override { record_.replayParked(); }
     void applyDrawPacket(const DrawPacket& packet) override { record_.applyDrawPacket(packet); }
     void scopeLabel(bool begin, const char* text) override { record_.scopeLabel(begin, text); }
     void invalidateRecordingState() override { record_.invalidateRecordingState(); }

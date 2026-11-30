@@ -109,6 +109,9 @@ public:
     void scopeChunk(rhi::DrawChunk&& chunk);  // queued to the record workers when the scope began secondary
     void applyDrawPacket(const rhi::DrawPacket& packet);  // inline path: recorded into the frame's command list now
     void scopeLabel(bool begin, const char* text);
+    // parked scopes (rhi::RenderingInfo::parked; docs/research/shadows.md 10): held (info + items), emitted by replayParked
+    std::uint32_t parkedScopes() const { return parkedCount_; }
+    void replayParked();
     // pipelines bound into the frame's command list (inline) plus the executed chunks' binds, since the last call
     std::uint64_t takePipelineBinds();
     // RVK_PASS_STATS: draw calls of the inline scope since the last call {direct draws, indirect packets, indirect records (upper bound), pipeline binds}
@@ -154,6 +157,18 @@ private:
     std::deque<ScopeItem> scopeItems_;
     std::uint32_t chunksUsed_ = 0;
     bool scopeSecondary_ = false;  // the open scope is a secondary-contents one
+    // parked scopes: the begin info + the items in order; their chunks live in their own pool (the ordinary pool restarts at every scope end)
+    struct ParkedScope {
+        rhi::RenderingInfo info;
+        std::deque<ScopeItem> items;
+    };
+    std::vector<ParkedScope> parked_;  // [0, parkedCount_) are live (the slots keep their capacity)
+    std::uint32_t parkedCount_ = 0;
+    std::vector<std::unique_ptr<ChunkEntry>> parkedPool_;
+    std::uint32_t parkedChunksUsed_ = 0;
+    bool scopeParked_ = false;  // the open scope is a parked one
+    void helpRecord();          // the engine thread records the chunks no worker has started on
+    ChunkEntry* newChunkEntry(std::vector<std::unique_ptr<ChunkEntry>>& pool, std::uint32_t& used);
 
     static constexpr std::uint32_t kRecordThreads = 2;
     struct RecordThread {

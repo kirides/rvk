@@ -109,6 +109,7 @@ public:
     // the render targets of the open scope (CPU descriptors made at beginScope; chunks set them on their own lists)
     struct Scope {
         bool open = false, secondary = false;
+        bool parked = false;  // held until replayParked (RenderingInfo::parked)
         std::uint32_t colorCount = 0;
         D3D12_CPU_DESCRIPTOR_HANDLE rtv[kMaxColorTargets] = {};
         D3D12_CPU_DESCRIPTOR_HANDLE dsv = {};
@@ -253,6 +254,19 @@ public:
     std::vector<std::unique_ptr<ChunkEntry>> chunkPool_;
     std::vector<ChunkEntry*> scopeChunks_;
     std::uint32_t chunksUsed_ = 0;
+    // parked scopes (docs/research/shadows.md 10): the begin info, the CPU descriptors made at park time and the chunks / label lists in order; their own chunk pool
+    struct ParkedScope {
+        RenderingInfo info;
+        Scope scope;
+        std::vector<ChunkEntry*> chunks;
+    };
+    std::vector<ParkedScope> parked_;  // [0, parkedCount_) are live
+    std::uint32_t parkedCount_ = 0;
+    std::vector<std::unique_ptr<ChunkEntry>> parkedPool_;
+    std::uint32_t parkedChunksUsed_ = 0;
+    ChunkEntry* newChunkEntry(std::vector<std::unique_ptr<ChunkEntry>>& pool, std::uint32_t& used);
+    void beginScopeAt(const RenderingInfo& info, bool secondary, const Scope* pre);  // the immediate begin (pre = the descriptors made at park time)
+    void helpRecord();
     std::deque<ChunkEntry*> recordQueue_;
     std::mutex recordMutex_;
     std::condition_variable recordCv_;
