@@ -788,6 +788,8 @@ bool HalDevice::create(const Options& options, const eCAPIDevice::eSAPIStartPara
     sdsmGpu_ = std::make_unique<enh::SdsmGpu>(dev_, *sdsm_);
     rtShadows_ = std::make_unique<enh::RtShadows>(dev_, rtScene_.get());
     shadows_->setRtShadows(rtShadows_.get());
+    shadows_->setSdsmGpu(sdsmGpu_.get());
+    sdsmGpu_->setUseGate([this]() { return staticOps_ != nullptr && staticOps_->cascadeViewsLeanNext(); });
     if (rs.shadowsEnabled != nullptr) {
         for (settings::Setting* s : {rs.shadowsRt, rs.shadowsRtQuality, rs.shadowsRtRange, rs.rtShadowSync, rs.shadowsEnabled, rs.shadowsFilter,
                                      rs.shadowsBias, rs.shadowsDebug, rs.shadowsMapSize, rs.shadowsRange, rs.shadowsFit, rs.shadowsSoft, rs.shadowsSoftSize, rs.rtReflectionTweaks}) {

@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <memory>
 
@@ -35,6 +36,16 @@ struct SdsmFitPush {
 };
 static_assert(sizeof(SdsmFitPush) == 80 && sizeof(SdsmFitPush) <= shader::abi::kPushConstantBudget);
 
+// mirror of shaders/shadows/shadow_finalize.comp.hlsl ShadowFinalizePush
+struct ShadowFinalizePush {
+    shader::abi::PassPushHeader h;
+    std::uint32_t block[2];
+    std::uint32_t params[2];
+    std::uint32_t fit[2];
+    std::uint32_t res[2];
+};
+static_assert(sizeof(ShadowFinalizePush) == 48 && sizeof(ShadowFinalizePush) <= shader::abi::kPushConstantBudget);
+
 class SdsmGpu {
 public:
     SdsmGpu(d3d9::Device& device, Sdsm& reduction);
@@ -48,6 +59,21 @@ public:
 
     static constexpr int kReductionOrder = -170, kFitOrder = -160;
 
+    // ---- S3 (shadows.md 10.4) ----
+    // The CPU's gate (the owned cascades will be drawn lean this frame): asked by the UpdateCamera pre-hook once per cascade update
+    void setUseGate(std::function<bool()> gate) { gate_ = std::move(gate); }
+    // what the enhanced mask needs of this frame's fit: valid after the fit pass recorded this frame with a cascade on the GPU fit
+    struct MaskState {
+        std::uint32_t mask = 0;        // bit c = cascade c's draws read the GPU fit's matrices
+        float engTex[4][16]{};         // the engine's texture matrices (sphere box) of this frame's update
+        std::array<std::uint32_t, 2> out{};  // the fit's Out buffer (read pair)
+    };
+    bool maskState(MaskState& s) const;
+    // records the finalize dispatch (a pass at the current point): `block` = the mask's ShadowBlock in the frame ring (rows / texel as the CPU built them, read at the GPU's time),
+    // the result goes to a device block; false = not recorded (the mask keeps the CPU's block). Fills `fit` (ShadowBlock::fit)
+    bool finalizeMask(d3d9::Device& device, const rhi::RingAlloc& block, const sdsmfit::FinalizeIn& in, std::uint32_t fit[4]);
+    bool useEnabled() const { return use_; }
+
 private:
     static constexpr std::uint32_t kSlots = 4;
     struct Slot {
@@ -57,6 +83,7 @@ private:
         engine::shadowmaps::GpuFit fit;         // the CPU path's inputs / results this frame
         std::uint8_t cpuTable[sdsmfit::kTableBlocks * sdsmfit::kTableBlockBytes]{};  // the CPU view table's cascade slots at record time
         bool cpuTableValid = false;
+        std::uint32_t cpuTableSet = 0;  // bit b: that block was written in the frame (an unwritten slot holds an older frame's content, nothing draws from it)
     };
     struct Stats;
     void record(d3d9::PassContext& ctx);
@@ -67,7 +94,17 @@ private:
 
     d3d9::Device& dev_;
     Sdsm& reduction_;
-    bool on_ = false, check_ = false, failed_ = false;
+    bool on_ = false, check_ = false, failed_ = false, use_ = false;
+    std::function<bool()> gate_;
+    struct MaskFrame {
+        std::uint64_t frame = 0;
+        MaskState s;
+        bool finalized = false;
+        rhi::RingAlloc reserved;  // the finalize's FinalizeIn block, claimed by the fit pass
+    } maskFrame_;
+    std::future<std::unique_ptr<rhi::Pipeline>> finBuild_;
+    std::unique_ptr<rhi::Pipeline> finPipeline_;
+    std::unique_ptr<rhi::Buffer> maskBuf_;
     std::uint32_t passId_ = 0;
     std::future<std::unique_ptr<rhi::Pipeline>> build_;
     std::unique_ptr<rhi::Pipeline> pipeline_;

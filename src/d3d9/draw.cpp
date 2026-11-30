@@ -199,6 +199,13 @@ bool Device::beginRendering(const ScopeClear* clear) {
     if (scopeParked_) {
         ++parkedPending_;
         ++parkStats_.parked;
+        if (parkFrame_ != frameValue()) {
+            parkFrame_ = frameValue();
+            parkIdx_ = 0;
+            std::fill(std::begin(parkComposed_), std::end(parkComposed_), 0u);
+        }
+        parkCur_ = std::min<std::uint32_t>(parkIdx_, 7u);
+        ++parkIdx_;
     }
     rendering_ = true;
     ++stats_.renderPasses;
@@ -2513,6 +2520,7 @@ const rhi::DynamicStateValues* Device::internDyn(const rhi::DynamicStateValues& 
 }
 
 void Device::submitPacket(DrawPacket& p) {
+    if (scopeParked_ && scenePipe_ == GamePipeline::None) ++parkComposed_[parkCur_];  // (S3: a plain draw in a cascade's scope reads the CPU's constants)
     p.vi = internVi(workVi_);
     p.dyn = internDyn(workDyn_);
     if (capture_ != nullptr) fillCapture(p);

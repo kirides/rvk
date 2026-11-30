@@ -39,6 +39,7 @@
 #include "common/d3dx.h"
 #include "enh/sdsm_fit.h"
 #include "enh/sdsm_gpu.h"
+#include "enh/shadows.h"
 #include "rhi/rhi.h"
 #include "shader/abi.h"
 #include "shader/dxc.h"
@@ -1456,6 +1457,111 @@ void testSdsmFit(Harness& h) {
     std::printf("[%s] %s: %s\n", rhi::backendName(dev.caps().backend), label, failures == before ? "PASS" : "FAIL");
 }
 
+// ---- the enhanced mask's finalize (shaders/shadows/shadow_finalize.comp.hlsl, shadows.md 10.4) -----------------------------------------------------
+// fixed block rows / texel + fit texture matrices against the CPU reference (enh/sdsm_fit.cpp finalizeMask), two of three cascades on the fit; both backends, and the backends against each other
+void testShadowFinalize(Harness& h) {
+    rhi::Device& dev = h.dev;
+    const int before = failures;
+    const char* label = "shadow finalize";
+    if (!selected(label)) return;
+    namespace sf = enh::sdsmfit;
+    Blobs cs;
+    if (!compileBoth("shadows/shadow_finalize.comp.hlsl", "", "CSMain", "cs_6_6", cs)) {
+        check(false, "shadow_finalize: compile");
+        return;
+    }
+    enh::ShadowBlock blk{};
+    sf::FinalizeIn in{};
+    sf::Out out{};
+    float gpuTex[3][16]{};
+    const float view[16] = {1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 120, -40, 15, 1};
+    const float D[16] = {2, 0.1f, 0, 0, 0, 3, 0.2f, 0, 0.3f, 0, 1.5f, 0, 10, -5, 4, 1};
+    in.head[0] = 3;
+    in.head[1] = 0b101;
+    in.scale[0] = 0.0013f;
+    in.scale[1] = 0.0021f;
+    in.scale[2] = 0.0004f;
+    in.soft[0] = 0.5f * 0.05f * 1500.0f;
+    in.soft[1] = 3.0f;
+    in.soft[2] = 14.0f;
+    in.soft[3] = 0.9f;
+    for (int c = 0; c < 3; ++c) {
+        const float k = 1.0f + 0.7f * static_cast<float>(c);
+        const float loE[3] = {-800 * k, -700 * k, -2000}, hiE[3] = {900 * k, 800 * k, 3000}, loG[3] = {-300 * k, -250 * k, -2000}, hiG[3] = {350 * k, 420 * k, 3000};
+        float pE[16], vE[16], tE[16], sE[2], pG[16], vG[16], tG[16], sG[2];
+        sf::buildMatrices(view, loE, hiE, 2048, 0.001f, pE, vE, tE, sE);
+        sf::buildMatrices(view, loG, hiG, 2048, 0.001f, pG, vG, tG, sG);
+        float mE[16];
+        for (int i = 0; i < 4; ++i) {
+            for (int j = 0; j < 4; ++j) mE[i * 4 + j] = D[i * 4] * tE[j] + D[i * 4 + 1] * tE[4 + j] + D[i * 4 + 2] * tE[8 + j] + D[i * 4 + 3] * tE[12 + j];
+        }
+        for (int r = 0; r < 4; ++r) {
+            for (int j = 0; j < 4; ++j) blk.cascade[c * 4 + r][j] = mE[j * 4 + r];
+        }
+        blk.texel[c][0] = 2048.0f;
+        blk.texel[c][1] = 1.0f / 2048.0f;
+        blk.texel[c][2] = 0.9f;
+        blk.texel[c][3] = 0.7f + static_cast<float>(c);
+        in.twCpu[c] = 0.8f * k;
+        sf::invert4(tE, in.invTex[c]);
+        std::memcpy(gpuTex[c], tG, sizeof tG);
+        std::memcpy(out.c[c].tex, tG, sizeof tG);
+    }
+    sf::MaskGpu ref;
+    float rows[12][4], texel[3][4];
+    std::memcpy(rows, blk.cascade, sizeof rows);
+    std::memcpy(texel, blk.texel, sizeof texel);
+    sf::finalizeMask(in, rows, texel, gpuTex, ref);
+
+    constexpr VkBufferUsageFlags kRw = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    rhi::Buffer* blockBuf = h.makeBuffer(&blk, sizeof blk, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "finalize block");
+    rhi::Buffer* inBuf = h.makeBuffer(&in, sizeof in, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "finalize in");
+    rhi::Buffer* outBuf = h.makeBuffer(&out, sizeof out, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "finalize fit out");
+    auto res = dev.createBuffer({sizeof(sf::MaskGpu), kRw, rhi::Memory::Device, "finalize result"});
+    auto readRes = dev.createBuffer({sizeof(sf::MaskGpu), VK_BUFFER_USAGE_TRANSFER_DST_BIT, rhi::Memory::Readback, "finalize readback"});
+    auto pipeline = dev.createComputePipeline({cs.shader(), "shadow finalize"});
+    if (blockBuf == nullptr || inBuf == nullptr || outBuf == nullptr || !res || !readRes || !pipeline) {
+        check(false, "shadow_finalize: resources / pipeline");
+        return;
+    }
+    enh::ShadowFinalizePush push{};
+    const auto br = blockBuf->shaderRef(0), ir = inBuf->shaderRef(0), orr = outBuf->shaderRef(0), rr = res->shaderRefRw(0);
+    push.block[0] = br[0];
+    push.block[1] = br[1];
+    push.params[0] = ir[0];
+    push.params[1] = ir[1];
+    push.fit[0] = orr[0];
+    push.fit[1] = orr[1];
+    push.res[0] = rr[0];
+    push.res[1] = rr[1];
+    dev.submitAndWait([&](rhi::CommandList& cl) {
+        cl.bufferBarrier(*res, rhi::BufferAccess::ShaderWrite);
+        cl.bindPipeline(*pipeline);
+        cl.setPushConstants(&push, sizeof push);
+        cl.dispatch(1, 1, 1);
+        cl.bufferBarrier(*res);
+        cl.copyBuffer(*readRes, 0, *res, 0, sizeof(sf::MaskGpu));
+    });
+    sf::MaskGpu gpu;
+    std::memcpy(&gpu, readRes->map(), sizeof gpu);
+    double worst = 0.0;
+    const auto cmp = [&](const char* name, const float* a, const float* b, int n) {
+        for (int i = 0; i < n; ++i) {
+            const double rel = std::fabs(static_cast<double>(a[i]) - b[i]) / std::max(1.0, std::max(std::fabs(static_cast<double>(a[i])), std::fabs(static_cast<double>(b[i]))));
+            worst = std::max(worst, rel);
+            if (rel > 2e-4) check(false, std::format("finalize {}[{}]: gpu {:.9g} vs cpu {:.9g}", name, i, a[i], b[i]));
+        }
+    };
+    cmp("cascade", &gpu.cascade[0][0], &ref.cascade[0][0], 48);
+    cmp("texel", &gpu.texel[0][0], &ref.texel[0][0], 12);
+    cmp("softR", gpu.softR, ref.softR, 3);
+    std::printf("  shadow finalize: worst relative difference to the CPU reference %.3g (cascades 0 and 2 on the fit, 1 on the CPU's rows)\n", worst);
+    std::vector<float> flat(&gpu.cascade[0][0], &gpu.cascade[0][0] + 48);
+    flat.insert(flat.end(), &gpu.texel[0][0], &gpu.texel[0][0] + 12);
+    crossCheck(dev, "shadow finalize", flat, 1e-3f);
+    std::printf("[%s] %s: %s\n", rhi::backendName(dev.caps().backend), label, failures == before ? "PASS" : "FAIL");
+}
+
 int run(rhi::Device& dev) {
     failures = 0;
     Harness h(dev);
@@ -1492,6 +1598,7 @@ int run(rhi::Device& dev) {
     testReferences(h);
     testOpaqueFirst(h);
     testSdsmFit(h);
+    testShadowFinalize(h);
     return failures;
 }
 

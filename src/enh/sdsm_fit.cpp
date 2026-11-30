@@ -168,4 +168,76 @@ void cpuFit(const Job& job, const std::uint32_t* bins, const std::uint32_t* stat
     }
 }
 
+bool invert4(const float m[16], float out[16]) {
+    double a[4][8];
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            a[r][c] = m[r * 4 + c];
+            a[r][4 + c] = r == c ? 1.0 : 0.0;
+        }
+    }
+    for (int col = 0; col < 4; ++col) {
+        int piv = col;
+        for (int r = col + 1; r < 4; ++r) {
+            if (std::fabs(a[r][col]) > std::fabs(a[piv][col])) piv = r;
+        }
+        if (std::fabs(a[piv][col]) < 1e-30) return false;
+        if (piv != col) {
+            for (int c = 0; c < 8; ++c) std::swap(a[piv][c], a[col][c]);
+        }
+        const double inv = 1.0 / a[col][col];
+        for (int c = 0; c < 8; ++c) a[col][c] *= inv;
+        for (int r = 0; r < 4; ++r) {
+            if (r == col) continue;
+            const double f = a[r][col];
+            if (f == 0.0) continue;
+            for (int c = 0; c < 8; ++c) a[r][c] -= f * a[col][c];
+        }
+    }
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) out[r * 4 + c] = static_cast<float>(a[r][4 + c]);
+    }
+    return true;
+}
+
+void finalizeMask(const FinalizeIn& in, const float rows[12][4], const float texel[3][4], const float gpuTex[3][16], MaskGpu& out) {
+    out = MaskGpu{};
+    const int n = static_cast<int>(std::min<std::uint32_t>(in.head[0], 3u));
+    float tw[3] = {in.twCpu[0], in.twCpu[1], in.twCpu[2]};
+    float depthPerTexel[3] = {texel[0][3], texel[1][3], texel[2][3]};
+    for (int c = 0; c < n; ++c) {
+        float r[4][4];
+        std::memcpy(r, rows[c * 4], sizeof r);
+        if ((in.head[1] >> c & 1u) != 0u) {
+            // delta = inverse(TEX_e) x TEX_gpu (row-vector product), rows' = delta^T x rows
+            float delta[4][4];
+            for (int i = 0; i < 4; ++i) {
+                for (int k = 0; k < 4; ++k) {
+                    delta[i][k] = in.invTex[c][i * 4] * gpuTex[c][k] + in.invTex[c][i * 4 + 1] * gpuTex[c][4 + k] + in.invTex[c][i * 4 + 2] * gpuTex[c][8 + k] + in.invTex[c][i * 4 + 3] * gpuTex[c][12 + k];
+                }
+            }
+            for (int k = 0; k < 4; ++k) {
+                for (int j = 0; j < 4; ++j) r[k][j] = delta[0][k] * rows[c * 4][j] + delta[1][k] * rows[c * 4 + 1][j] + delta[2][k] * rows[c * 4 + 2][j] + delta[3][k] * rows[c * 4 + 3][j];
+            }
+            float r0[3], r2[3];
+            for (int k = 0; k < 3; ++k) {
+                r0[k] = r[0][k] * in.scale[k];
+                r2[k] = r[2][k] * in.scale[k];
+            }
+            const float size = texel[c][0];
+            const float uvPerWorld = std::max(std::sqrt(r0[0] * r0[0] + r0[1] * r0[1] + r0[2] * r0[2]), 1e-12f);
+            tw[c] = 1.0f / (uvPerWorld * size);
+            depthPerTexel[c] = std::sqrt(r2[0] * r2[0] + r2[1] * r2[1] + r2[2] * r2[2]) * tw[c];
+        }
+        std::memcpy(out.cascade[c * 4], r, sizeof r);
+    }
+    for (int c = 0; c < n; ++c) {
+        out.texel[c][0] = texel[c][0];
+        out.texel[c][1] = texel[c][1];
+        out.texel[c][2] = in.soft[3] * std::clamp(tw[0] / tw[c], 0.5f, 1.0f);
+        out.texel[c][3] = depthPerTexel[c];
+        out.softR[c] = in.soft[0] > 0.0f ? std::clamp(in.soft[0] / std::max(tw[c], 1e-3f), in.soft[1], in.soft[2]) : 0.0f;
+    }
+}
+
 }  // namespace rvk::enh::sdsmfit

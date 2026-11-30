@@ -32,7 +32,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         float4 p = reconstruct(b, fragCoord, d);
         float4 px = surfaceStep(b, fragCoord, d, p, float2(1.0, 0.0), dc.right, dc.left);
         float4 py = surfaceStep(b, fragCoord, d, p, float2(0.0, 1.0), dc.down, dc.up);
-        float margin = 0.5 * float(clamp(b.Get().mode.x, 1u, 4u)) * max(b.Get().texel[0].z, 1.0) + 1.0;
+        float margin = 0.5 * float(clamp(b.Get().mode.x, 1u, 4u)) * max(shadowTexel(b, 0u).z, 1.0) + 1.0;
         gSoftRot = rtsIgn(float2(q), rp.mode.x);
         float level;
         vis = cascadeMaskTerm(b, d, p, px, py, margin, level, pen);

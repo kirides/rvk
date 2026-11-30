@@ -166,6 +166,10 @@ void ViewTable::flush(d3d9::Device& dev) {
     if (!active_) return;
     if (!table_.ready()) ensure(dev);
     if (table_.ready()) {
+        if (cascadeOverlay_ || overlayRestore_) {
+            overlayRestore_ = false;
+            for (std::uint32_t s = shader::abi::kViewSlotCascade0; s < shader::abi::kViewSlotDynamicFirst + 4; ++s) table_.mark(s);
+        }
         table_.flush(dev, periodic(frame_, kVerifyEvery), kCapacity);
         table_.collect(dev.game(), "view table");
     }

@@ -102,6 +102,15 @@ void Device::setCascadePark(bool on, bool replayPass) {
     spdlog::info("gpu: cascade park {}", on ? "on (Full: the sun cascades execute at AfterDepthPrepass)" : "off");
 }
 
+Device::ParkedFrame Device::parkedFrame() const {
+    ParkedFrame f;
+    if (parkFrame_ != frameValue()) return f;
+    f.scopes = parkIdx_;
+    f.pending = parkedPending_;
+    std::copy(std::begin(parkComposed_), std::end(parkComposed_), std::begin(f.composed));
+    return f;
+}
+
 void Device::flushParked(ParkReason why) {
     if (parkedPending_ == 0) return;
     endRendering();  // (a parked scope that is still open is held first; an ordinary open scope ends: the replay begins its own)

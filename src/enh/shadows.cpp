@@ -1,4 +1,5 @@
 #include "enh/shadows.h"
+#include "enh/sdsm_gpu.h"
 
 #include <algorithm>
 #include <chrono>
@@ -413,6 +414,29 @@ void Shadows::drawMask(d3d9::Device& device, const d3d9::ReplaceQuery& q, int va
     const rhi::RingAlloc a = device.ring(sizeof(b), 16);
     b.mode[2] = static_cast<std::uint32_t>(std::clamp(settings_.taps, 2, 4));
     b.mode[3] = static_cast<std::uint32_t>(device.stats().frames);
+    // S3 (shadows.md 10.4): the cascades whose draws read the same-frame GPU fit get their rows / texel scalars from the fit: the engine's rows (built from the sphere box it was
+    // given) times inverse(its texture matrix) x the fit's, recomputed on the GPU (shaders/shadows/shadow_finalize.comp); the other cascades keep the CPU's
+    if (sdsmGpu_ != nullptr && a.ptr != nullptr && n > 0) {
+        SdsmGpu::MaskState ms;
+        if (sdsmGpu_->maskState(ms)) {
+            sdsmfit::FinalizeIn fin{};
+            fin.head[0] = static_cast<std::uint32_t>(n);
+            fin.head[1] = ms.mask & ((1u << n) - 1u);
+            fin.scale[0] = proj.at(0, 0) / cam.engineFar;
+            fin.scale[1] = proj.at(1, 1) / cam.engineFar;
+            fin.scale[2] = 1.0f / cam.engineFar;
+            if (settings_.soft && settings_.debug == 0) fin.soft[0] = 0.5f * softParams(settings_.softSize, texelWorld).scale * kSoftCasterHeight;
+            fin.soft[1] = kSoftSearchMin;
+            fin.soft[2] = kSoftSearchMax;
+            fin.soft[3] = settings_.softness;
+            for (int i = 0; i < 3; ++i) fin.twCpu[i] = texelWorld[i];
+            bool ok = fin.head[1] != 0;
+            for (int i = 0; i < n && ok; ++i) {
+                if ((fin.head[1] >> i & 1u) != 0u) ok = sdsmfit::invert4(ms.engTex[i], fin.invTex[i]);
+            }
+            if (ok) sdsmGpu_->finalizeMask(device, a, fin, b.fit);
+        }
+    }
     if (settings_.soft && settings_.debug == 0 && a.ptr != nullptr && depth != nullptr && rt != nullptr) {
         // PCSS + denoise (shadows.md 8.10): the passes run here, at the mask draw (its cascade matrices), before it; the draw then reads their result
         const SoftParams sp = softParams(settings_.softSize, texelWorld);

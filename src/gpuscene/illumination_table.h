@@ -13,6 +13,7 @@
 // Verification (F0 gate): `checkDraw` composes the registers of each lit draw FROM THE RECORDS and compares them with what writeLighting wrote
 // (rvk.log `native: illum table (5 s): ... DIFFERING N`, must stay 0); every 240th frame the buffers are copied back and compared with the CPU copy.
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -47,6 +48,8 @@ public:
     bool create(d3d9::Device& dev, std::uint32_t capacity, const char* name, std::uint64_t padBytes = 0);
     bool ready() const { return buffer_ != nullptr; }
     rhi::GpuRef ref() const { return ref_; }
+    rhi::Buffer* buffer() const { return buffer_.get(); }
+    std::array<std::uint32_t, 2> refRw() const { return buffer_ ? buffer_->shaderRefRw(pad_) : std::array<std::uint32_t, 2>{}; }  // (a pass that writes the table in place)
     std::uint32_t capacity() const { return capacity_; }
     std::vector<T>& shadow() { return shadow_; }
     const std::vector<T>& shadow() const { return shadow_; }

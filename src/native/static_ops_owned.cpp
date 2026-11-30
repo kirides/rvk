@@ -165,6 +165,13 @@ bool StaticOps::ownedShadowViewBegin(void* /*db*/, ViewKind kind, std::int32_t c
     return ownedBegin(nullptr, kind, cascade, cell);
 }
 
+bool StaticOps::cascadeViewsLeanNext() const {
+    if (!ownedShadows_ || ownedShadowsTripped_ || !ownedStatic_ || !ownedPersistent_) return false;
+    const std::uint64_t frame = dev_.stats().frames;
+    const std::uint64_t serial = frame != shadowFrameSeen_ ? shadowFrameSerial_ + 1 : shadowFrameSerial_;  // (ownedBegin's kindFrame of this frame's cascade views)
+    return sc::leanFrameKind(serial, ownedCheck_) == sc::LeanFrame::Lean;
+}
+
 void StaticOps::dropLightViewRecords() {
     if (recs_) {
         for (auto it = recs_->map.begin(); it != recs_->map.end();) {

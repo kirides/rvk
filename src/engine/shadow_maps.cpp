@@ -50,6 +50,8 @@ std::atomic<bool> g_resetLog{false};
 // ---- SDSM state (render thread; the pure parts are in sdsm::, shadow_maps.h) ----
 std::atomic<std::uint64_t> g_counter{0};  // cascade updates so far (RenderShadowMaps calls)
 std::atomic<void (*)()> g_sdsmPoll{nullptr};
+std::atomic<bool (*)()> g_gpuUseQuery{nullptr};  // S3: asked once per cascade update (cascade 0): does the GPU fit's box replace the CPU's late one this frame
+bool g_gpuUseUpdate = false;                  // the answer for the current update (render thread)
 std::atomic<bool> g_sdsmReset{false};  // setOverrides (any thread) asks the render thread to start the state afresh
 std::atomic<float> g_playerRange{0.0f};   // the shadow range before the visible-depth clamp (the bins' zMax)
 constexpr int kSdsmCalmFrames = 90;       // an extent shrinks after this many frames below its grid value
@@ -391,6 +393,9 @@ bool detourUpdateCamera(void* self, int face) {
                                     g_gpuFit.count = count;
                                     g_gpuFit.cut = g.cut;
                                     g_gpuFit.calm = kSdsmCalmFrames;
+                                    auto* query = g_gpuUseQuery.load(std::memory_order_acquire);
+                                    g_gpuUseUpdate = !check && query != nullptr && query();
+                                    g_gpuFit.use = g_gpuUseUpdate;
                                     std::memcpy(g_gpuFit.pos, g.pos, sizeof g.pos);
                                     std::memcpy(g_gpuFit.axes, g.axes, sizeof g.axes);
                                     std::memcpy(g_gpuFit.tan, g.tan, sizeof g.tan);
@@ -421,7 +426,8 @@ bool detourUpdateCamera(void* self, int face) {
                                 std::memcpy(gc->view, inv, sizeof inv);
                                 if (!check) gc = nullptr;  // (the CPU path's data is only kept for the check)
                             }
-                            sdsmUsed = sdsmFit(idx, n, f, invL, size, nb, sideY, gc);
+                            // S3: the GPU fit of this frame replaces the CPU's late box; the engine gets the sphere's (a superset: its caster cull), the GPU box lies inside it
+                            sdsmUsed = collect && g_gpuUseUpdate && g_gpuFit.counter == g_counter.load(std::memory_order_relaxed) ? false : sdsmFit(idx, n, f, invL, size, nb, sideY, gc);
                             if (spdlog::should_log(spdlog::level::debug)) {
                                 static const char* const kWhy[] = {"no-data", "old", "sun-fov", "motion", "empty"};
                                 const int lf = g_sdsm.lastFail[idx];
@@ -453,7 +459,7 @@ bool detourUpdateCamera(void* self, int face) {
     const bool ok = g_updateCamera.original(self, face);
     if (gpuIdx >= 0 && done) {
         g_gpuReady = true;
-        if (check) {
+        if (collect) {
             // what the engine built from our box (the GPU fit's reference): the camera's view / projection (split +0x58 -> camera +0x10 / +0x50), the texture matrix
             GpuFit::Cascade& gc = g_gpuFit.c[gpuIdx];
             const std::uint8_t* me = static_cast<const std::uint8_t*>(self);
@@ -764,6 +770,7 @@ void submitSdsm(const SdsmFrame& frame) {
 }
 
 void setSdsmPoll(void (*poll)()) { g_sdsmPoll.store(poll, std::memory_order_release); }
+void setGpuUseQuery(bool (*query)()) { g_gpuUseQuery.store(query, std::memory_order_release); }
 
 bool sdsmWanted() { return g_fit.load(std::memory_order_relaxed) == 2; }
 

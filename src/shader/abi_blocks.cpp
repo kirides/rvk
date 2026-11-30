@@ -113,6 +113,10 @@ BLOCK(SdsmFitPush, Push, enh::SdsmFitPush)
 PH F(uint2, job, 1) F(uint2, bins, 1) F(uint2, state, 1) F(uint2, res, 1) F(uint2, table, 1) F(uint2, copy, 1) F(uint4, misc, 1)
 END(SdsmFitPush, Push, enh::SdsmFitPush)
 
+BLOCK(ShadowFinalizePush, Push, enh::ShadowFinalizePush)
+PH F(uint2, block, 1) F(uint2, params, 1) F(uint2, fit, 1) F(uint2, res, 1)
+END(ShadowFinalizePush, Push, enh::ShadowFinalizePush)
+
 BLOCK(GiPush, Push, enh::GiPush)
 PH F(uint2, params, 1) F(uint2, pad, 1)
 END(GiPush, Push, enh::GiPush)
@@ -309,8 +313,12 @@ END(WaterBlockData, Ptr, enh::WaterBlock)
 
 BLOCK(ShadowBlock, Ptr, enh::ShadowBlock)
 F(float4, cascade, 12) F(float4, split, 1) F(float4, texel, 3) F(uint4, maps, 1) F(uint4, res, 1) F(float4, vsm, 3) F(float4, vsmParams, 1) F(float4, params, 1)
-F(float4, target, 1) F(uint4, mode, 1) F(uint4, rt, 1) F(float4, rtParams, 1) F(float4, depthRemap, 1) F(float4, soft, 1) F(float4, softR, 1)
+F(float4, target, 1) F(uint4, mode, 1) F(uint4, rt, 1) F(float4, rtParams, 1) F(float4, depthRemap, 1) F(float4, soft, 1) F(float4, softR, 1) F(uint4, fit, 1)
 END(ShadowBlock, Ptr, enh::ShadowBlock)
+
+BLOCK(ShadowGpu, Ptr, enh::sdsmfit::MaskGpu)
+F(float4, cascade, 12) F(float4, texel, 3) F(float4, softR, 1)
+END(ShadowGpu, Ptr, enh::sdsmfit::MaskGpu)
 
 BLOCK(RtShadowParams, Ptr, enh::RtShadowParams)
 F(uint4, tex, 1) F(uint4, info, 1) F(uint4, mode, 1) F(float4, sun, 1) F(float4, range, 1) F(uint4, aux, 1)
@@ -358,6 +366,9 @@ FO(float4, c0_slice, 1, offsetof(C, c)) FO(float4, c0_view, 4, offsetof(C, c) + 
 FO(uint4, c0_ext, 2, offsetof(C, c) + 112)
 FO(float4, c3_slice, 1, offsetof(C, c) + 3 * 144) FO(uint4, c3_ext, 2, offsetof(C, c) + 3 * 144 + 112)
 END(RvkSdsmFitJob, Raw, enh::sdsmfit::Job)
+BLOCK(RvkShadowFinalizeIn, Raw, enh::sdsmfit::FinalizeIn)
+F(uint4, head, 1) F(float4, scale, 1) F(float4, soft, 1) F(float4, twCpu, 1) F(float4, invTex, 12)
+END(RvkShadowFinalizeIn, Raw, enh::sdsmfit::FinalizeIn)
 BLOCK(RvkSdsmFitOut, Raw, enh::sdsmfit::Out)
 F(uint4, head, 1)
 FO(float4, c0_info, 1, offsetof(C, c)) FO(float4, c0_lo, 1, offsetof(C, c) + 16) FO(float4, c0_hi, 1, offsetof(C, c) + 32) FO(float4, c0_aux, 1, offsetof(C, c) + 48)
@@ -376,7 +387,7 @@ std::span<const Block> blocks() {
 #define REG(HL, KIND, CPPT) Block{#HL, #CPPT, Kind::KIND, static_cast<std::uint32_t>(sizeof(CPPT)), b_##HL::kF, std::size(b_##HL::kF)},
     static const Block kBlocks[] = {
         REG(RvkDrawPush, Push, abi::PushConstants) REG(RvkScenePush, Push, abi::ScenePush) REG(BlitPush, Push, abi::BlitPush)
-        REG(DebugViewPush, Push, enh::DebugViewPush) REG(PictureCheckPush, Push, enh::PictureCheckPush) REG(DepthZPush, Push, enh::DepthZPush) REG(FramegenPush, Push, abi::FramegenDebugPush) REG(GbufferPush, Push, enh::GbufferPush) REG(SdsmPush, Push, enh::SdsmPush) REG(SdsmFitPush, Push, enh::SdsmFitPush)
+        REG(DebugViewPush, Push, enh::DebugViewPush) REG(PictureCheckPush, Push, enh::PictureCheckPush) REG(DepthZPush, Push, enh::DepthZPush) REG(FramegenPush, Push, abi::FramegenDebugPush) REG(GbufferPush, Push, enh::GbufferPush) REG(SdsmPush, Push, enh::SdsmPush) REG(SdsmFitPush, Push, enh::SdsmFitPush) REG(ShadowFinalizePush, Push, enh::ShadowFinalizePush)
         REG(GiPush, Push, enh::GiPush) REG(LightingComposePush, Push, abi::LightingComposePush) REG(OwnedCompactPush, Push, abi::OwnedCompactPush)
         REG(LightClusterPush, Push, enh::LightClusterPush) REG(LightShadowPush, Push, enh::LightShadowPush) REG(MaterialRtPush, Push, enh::MaterialRtPush)
         REG(MaterialRtCompositePush, Push, enh::MaterialRtCompositePush) REG(PostLumPush, Push, native::PostLumPush) REG(PostBrightPush, Push, native::PostGroupPush)
@@ -389,11 +400,11 @@ std::span<const Block> blocks() {
         REG(RvkGiVolumeData, Ptr, enh::GiVolumeHeader) REG(GiPassParamsData, Ptr, enh::GiPassParams) REG(GiRefParamsData, Ptr, enh::GiRefParams)
         REG(MaterialRtParams, Ptr, enh::MaterialRtParams) REG(PostLumParams, Ptr, native::PostLumParams) REG(PostBrightParams, Ptr, native::PostBrightParams)
         REG(PostGlowParams, Ptr, native::PostGlowParams) REG(PostBloomParams, Ptr, native::PostBloomParams) REG(PostDofMidParams, Ptr, native::PostDofMidParams)
-        REG(WaterRtParams, Ptr, enh::WaterRtParams) REG(WaterBlockData, Ptr, enh::WaterBlock) REG(ShadowBlock, Ptr, enh::ShadowBlock)
+        REG(WaterRtParams, Ptr, enh::WaterRtParams) REG(WaterBlockData, Ptr, enh::WaterBlock) REG(ShadowBlock, Ptr, enh::ShadowBlock) REG(ShadowGpu, Ptr, enh::sdsmfit::MaskGpu)
         REG(RtShadowParams, Ptr, enh::RtShadowParams) REG(RvkLight, Ptr, enh::GpuLight)
         REG(RvkInstance, Raw, gpuscene::InstanceRecord) REG(RvkMeshPart, Raw, gpuscene::PartRecord) REG(RvkClusterRow, Raw, gpuscene::ClusterRow) REG(RvkVertexFetch, Raw, abi::VertexFetch)
         REG(RvkRtBuildInput, Raw, enh::rtbuild::InstanceInput) REG(RvkRtBuildBlas, Raw, enh::rtbuild::BlasRow) REG(RvkRtBuildMaterial, Raw, enh::rtbuild::MaterialRow)
-        REG(RvkSdsmFitJob, Raw, enh::sdsmfit::Job) REG(RvkSdsmFitOut, Raw, enh::sdsmfit::Out) REG(RvkRtBuildEntry, Raw, enh::rtbuild::Entry) REG(RvkRtBuildHeader, Raw, enh::rtbuild::Header)
+        REG(RvkSdsmFitJob, Raw, enh::sdsmfit::Job) REG(RvkShadowFinalizeIn, Raw, enh::sdsmfit::FinalizeIn) REG(RvkSdsmFitOut, Raw, enh::sdsmfit::Out) REG(RvkRtBuildEntry, Raw, enh::rtbuild::Entry) REG(RvkRtBuildHeader, Raw, enh::rtbuild::Header)
     };
 #undef REG
     return kBlocks;

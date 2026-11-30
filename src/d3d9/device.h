@@ -1038,6 +1038,13 @@ public:
         for (std::uint64_t v : parkStats_.replayed) n += v;
         return n;
     }
+    // S3 (shadows.md 10.4): this frame's parked scopes in order (scope k = cascade k): how many were parked, how many are still held (not replayed yet), and per scope the
+    // draws recorded into it that do NOT read the view table (plain D3D9-model draws: the engine's own, composed, with the CPU's matrices in their constants)
+    struct ParkedFrame {
+        std::uint32_t scopes = 0, pending = 0;
+        std::uint32_t composed[8] = {};
+    };
+    ParkedFrame parkedFrame() const;
     // rvk.log `gpu: cascade park (5 s)`: called once per frame
     void parkReport();
     bool batching() const { return batching_; }
@@ -2517,6 +2524,9 @@ private:
     bool cascadePark_ = false;                  // setCascadePark
     bool scopeParked_ = false;                  // the current rendering scope is a parked one
     std::uint32_t parkedPending_ = 0;           // scopes the backend holds
+    std::uint64_t parkFrame_ = 0;               // the frame (frameValue) parkIdx_ / parkComposed_ belong to
+    std::uint32_t parkIdx_ = 0, parkCur_ = 0;   // scopes parked this frame, the open parked scope's index
+    std::uint32_t parkComposed_[8] = {};
     std::uint32_t parkPassId_ = 0;
     ParkStats parkStats_, parkLast_;
     std::chrono::steady_clock::time_point parkReported_ = std::chrono::steady_clock::now();
