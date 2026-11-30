@@ -38,6 +38,10 @@ public:
 
     void setEnabled(bool on);  // render thread (the settings callbacks run at the frame boundary)
     bool enabled() const { return on_; }
+    // The pass's order within AfterDepthPrepass (0 = after the native passes; Full's same-frame fit: -170, before the cascade replay -150 and the fit -160); re-registers
+    void setOrder(int order);
+    // The reduction recorded THIS frame (its GPU bins buffer, valid for the rest of the frame's command list, and its meta without bounds): the same-frame fit reads it
+    bool recordedThisFrame(const rhi::Buffer*& bins, const engine::shadowmaps::SdsmFrame*& meta) const;
 
 private:
     static constexpr std::uint32_t kSlots = 4;  // reductions in flight
@@ -55,6 +59,9 @@ private:
     d3d9::Device& dev_;
     bool on_ = false;
     bool failed_ = false;
+    int order_ = 0;
+    const Slot* last_ = nullptr;  // the slot of the last reduction recorded
+    std::uint64_t lastFrame_ = 0;  // ... and its Device::frameValue()
     std::uint32_t passId_ = 0;
     std::future<std::unique_ptr<rhi::Pipeline>> build_;
     std::unique_ptr<rhi::Pipeline> pipeline_;

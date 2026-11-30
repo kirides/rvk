@@ -469,6 +469,7 @@ HalDevice::~HalDevice() {
     matPack_.reset();    // joins its loader, frees the pack textures
     gi_.reset();         // unregisters its observer / pass, releases the RT scene
     water_.reset();      // unregisters its draw replacer, releases the RT scene
+    sdsmGpu_.reset();
     sdsm_.reset();
     shadows_.reset();
     rtShadows_.reset();  // removes its pass, releases the RT scene
@@ -784,6 +785,7 @@ bool HalDevice::create(const Options& options, const eCAPIDevice::eSAPIStartPara
     // enhanced sun shadows (enh/shadows.h, docs/research/shadows.md): a draw replacer for the shadow mask, live settings
     shadows_ = std::make_unique<enh::Shadows>(dev_);
     sdsm_ = std::make_unique<enh::Sdsm>(dev_);
+    sdsmGpu_ = std::make_unique<enh::SdsmGpu>(dev_, *sdsm_);
     rtShadows_ = std::make_unique<enh::RtShadows>(dev_, rtScene_.get());
     shadows_->setRtShadows(rtShadows_.get());
     if (rs.shadowsEnabled != nullptr) {
@@ -993,7 +995,10 @@ bool HalDevice::create(const Options& options, const eCAPIDevice::eSAPIStartPara
             char e[8]{};
             return GetEnvironmentVariableA("RVK_CASCADE_PARK", e, sizeof e) > 0 ? e[0] : '1';
         }();
-        auto applyPark = [this] { dev_.setCascadePark(parkEnv != '0' && renderMode() == RenderMode::Full, parkEnv != '2'); };
+        auto applyPark = [this] {
+            dev_.setCascadePark(parkEnv != '0' && renderMode() == RenderMode::Full, parkEnv != '2');
+            applySdsmGpu();
+        };
         applyPark();
         if (rs.rendererMode != nullptr) reg.onChange(*rs.rendererMode, [applyPark](const settings::Setting&) { applyPark(); }, this);
     }
@@ -1340,9 +1345,27 @@ void HalDevice::applyShadows() {
     o.fit = fit == "sdsm" ? 2 : fit == "sphere" ? 1 : 0;
     engine::shadowmaps::setOverrides(o);
     if (sdsm_) sdsm_->setEnabled(o.fit == 2);
+    applySdsmGpu();
     spdlog::info("hal: settings: shadow cascades: map size {}, range {}, split factor {}", o.mapSize > 0 ? std::to_string(o.mapSize) : "game",
                  o.range > 0.0f ? std::format("{:.0f} m", o.range / 100.0f) : std::string("game"),
                  o.splitFactor >= 0.0f ? std::format("{:.2f}", o.splitFactor) : std::string("game"));
+}
+
+// Latency item 2, S2 (docs/research/shadows.md 10.3): Full with the cascade park, the enhanced mask and shadows.fit = sdsm runs the same-frame fit on the GPU next to the CPU
+// fit (nothing consumes it yet). RVK_SDSM_GPU=0 = off; RVK_SDSM_GPU_CHECK=1 = also the compare against the CPU fit (hidden, debugging)
+void HalDevice::applySdsmGpu() {
+    if (!sdsmGpu_ || !sdsm_) return;
+    static const bool envOff = [] {
+        char e[8]{};
+        return GetEnvironmentVariableA("RVK_SDSM_GPU", e, sizeof e) > 0 && e[0] == '0';
+    }();
+    static const bool check = [] {
+        char e[8]{};
+        return GetEnvironmentVariableA("RVK_SDSM_GPU_CHECK", e, sizeof e) > 0 && e[0] != '0';
+    }();
+    const auto& rs = settings::renderer();
+    const bool sdsm = rs.shadowsEnabled != nullptr && rs.shadowsEnabled->asBool() && rs.shadowsFit != nullptr && rs.shadowsFit->asEnum() == "sdsm";
+    sdsmGpu_->setActive(!envOff && sdsm && sdsm_->enabled() && renderMode() == RenderMode::Full && dev_.cascadePark(), check);
 }
 
 void HalDevice::applyLod() {

@@ -309,6 +309,10 @@ add_library(rvk_core STATIC
     src/enh/sea_floor.h
     src/enh/sdsm.cpp
     src/enh/sdsm.h
+    src/enh/sdsm_fit.cpp
+    src/enh/sdsm_fit.h
+    src/enh/sdsm_gpu.cpp
+    src/enh/sdsm_gpu.h
     src/enh/shadows.cpp
     src/enh/shadows.h
     src/enh/shore_field.cpp

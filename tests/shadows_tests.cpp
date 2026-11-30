@@ -7,6 +7,7 @@
 #include "d3d9/scene.h"
 #include "engine/shadow_maps.h"
 #include "enh/rt_shadows.h"
+#include "enh/sdsm_fit.h"
 #include "enh/shadows.h"
 #include "test.h"
 
@@ -248,4 +249,166 @@ TEST(shadows_soft_params) {
     // the half angle is clamped to a sane range
     CHECK(enh::softParams(-5.0f, texel).scale > 0.0f);
     CHECK(enh::softParams(90.0f, texel).scale < 0.4f);
+}
+
+// ---- the same-frame GPU fit (enh/sdsm_fit, shaders/shadows/sdsm_fit.comp.hlsl; shadows.md 10.3) ----
+
+TEST(sdsm_gpu_words_round_trip) {
+    namespace sf = enh::sdsmfit;
+    for (float v : {0.0f, -0.0f, 1.0f, -1.0f, 123.456f, -98765.4f, 1e-6f}) {
+        const float back = sf::decode(sf::encode(v));
+        CHECK(std::memcmp(&back, &v, sizeof v) == 0);
+    }
+    // the encoding preserves order (the reduction takes maxima of the words)
+    CHECK(sf::encode(-2.0f) < sf::encode(-1.0f) && sf::encode(-1.0f) < sf::encode(0.5f) && sf::encode(0.5f) < sf::encode(7.0f));
+    // a read-back reduction re-encodes to what the pass writes: an empty bin is four zero words, the others decode to the same bounds
+    engine::shadowmaps::SdsmFrame d = emptySdsm();
+    float* b = d.bounds[17];
+    b[0] = -30.5f;
+    b[1] = 12.25f;
+    b[2] = -4.0f;
+    b[3] = 99.0f;
+    std::uint32_t w[sf::kBinWords];
+    sf::encodeBins(d, w);
+    CHECK(w[0] == 0 && w[1] == 0 && w[2] == 0 && w[3] == 0);
+    CHECK(sf::decode(w[17 * 4]) == 12.25f && -sf::decode(w[17 * 4 + 1]) == -30.5f && sf::decode(w[17 * 4 + 2]) == 99.0f && -sf::decode(w[17 * 4 + 3]) == -4.0f);
+}
+
+namespace {
+// a job of one fitted cascade: identity light basis, a bin of visible pixels, the sphere box around it
+enh::sdsmfit::Job syntheticJob(engine::shadowmaps::SdsmFrame& d, std::uint32_t* words) {
+    namespace sf = enh::sdsmfit;
+    d = emptySdsm();
+    float* b = d.bounds[binOf(d, 500.0f)];
+    b[0] = -300.0f;
+    b[1] = 200.0f;
+    b[2] = -100.0f;
+    b[3] = 400.0f;
+    sf::encodeBins(d, words);
+    sf::Job j{};
+    j.head[0] = 2;
+    j.head[2] = 90;
+    j.head[3] = 4096;
+    for (int i = 0; i < 3; ++i) {
+        j.redA[i][i] = 1.0f;
+        j.redAxes[i][i] = 1.0f;
+        j.curAxes[i][i] = 1.0f;
+    }
+    j.redT[3] = d.zMin;
+    j.redPos[3] = d.zMax;
+    j.redTan[0] = j.curTan[0] = 1.0f;
+    j.redTan[1] = j.curTan[1] = 0.6f;
+    const float slices[2][2] = {{1.0f, 1347.0f}, {2945.0f, 10000.0f}};  // the second sees no pixel: the sphere's box
+    for (int c = 0; c < 2; ++c) {
+        sf::JobCascade& jc = j.c[c];
+        jc.slice[0] = slices[c][0];
+        jc.slice[1] = slices[c][1];
+        jc.slice[2] = 1e-4f + 3e-5f * static_cast<float>(c);
+        jc.slice[3] = 1.0f;
+        // a rotated light view with the camera far from the world origin
+        const float ang = 0.7f;
+        const float cs = std::cos(ang), sn = std::sin(ang);
+        const float v[16] = {cs, 0, -sn, 0, 0, 1, 0, 0, sn, 0, cs, 0, 123456.0f, -4321.0f, 7777.0f, 1};
+        std::memcpy(jc.view, v, sizeof v);
+        for (int k = 0; k < 2; ++k) {
+            jc.sphereLo[k] = -2000.0f * static_cast<float>(c + 1);
+            jc.sphereHi[k] = 2000.0f * static_cast<float>(c + 1);
+        }
+        jc.sphereLo[2] = -100000.0f;
+        jc.sphereHi[2] = 3000.0f;
+    }
+    // the reduction's light basis is the first cascade's view
+    for (int i = 0; i < 3; ++i) {
+        for (int k = 0; k < 3; ++k) j.redA[i][k] = j.c[0].view[i][k];
+        j.redT[i] = j.c[0].view[3][i];
+    }
+    j.c[1].slice[3] = 1.0f;
+    return j;
+}
+}  // namespace
+
+TEST(sdsm_gpu_cpu_reference_is_the_fit_and_the_engine_matrices) {
+    namespace sf = enh::sdsmfit;
+    namespace sm = engine::shadowmaps;
+    sm::SdsmFrame d;
+    std::uint32_t words[sf::kBinWords];
+    sf::Job job = syntheticJob(d, words);
+    job.head[1] = sf::kJobStateFromJob;
+    sf::Out out;
+    sf::cpuFit(job, words, nullptr, out, nullptr);
+    CHECK(out.head[0] == 2);
+    const sf::Result& r0 = out.c[0];
+    CHECK(r0.info[0] == 1.0f && r0.info[1] == 0.0f);  // fitted
+    CHECK(out.c[1].info[0] == 0.0f && out.c[1].info[1] == static_cast<float>(sf::kEmpty));  // nothing visible in 2945 .. 10000: the sphere's box
+    CHECK(out.c[1].lo[0] == -4000.0f && out.c[1].hi[1] == 4000.0f && out.c[1].hi[2] == 3000.0f);
+    // the same inputs through sdsm::fit directly
+    sm::sdsm::FitIn in;
+    in.data = &d;
+    in.n = 1.0f;
+    in.f = 1347.0f;
+    for (int i = 0; i < 3; ++i) {
+        for (int k = 0; k < 3; ++k) {
+            in.lightA[i * 3 + k] = job.c[0].view[i][k];
+            in.axes[i * 3 + k] = i == k ? 1.0f : 0.0f;
+        }
+        in.lightT[i] = job.c[0].view[3][i];
+    }
+    d.zMin = job.redT[3];
+    for (int i = 0; i < 3; ++i) {
+        for (int k = 0; k < 3; ++k) d.lightA[i * 3 + k] = job.redA[i][k];
+        d.lightT[i] = job.redT[i];
+        d.axes[i * 4] = 1.0f;
+    }
+    d.tanX = 1.0f;
+    d.tanY = 0.6f;
+    in.tanX = 1.0f;
+    in.tanY = 0.6f;
+    in.size = 4096;
+    in.sphereLo[0] = in.sphereLo[1] = -2000.0f;
+    in.sphereHi[0] = in.sphereHi[1] = 2000.0f;
+    sm::sdsm::Axis ext[2];
+    sm::sdsm::FitOut fo;
+    CHECK(sm::sdsm::fit(in, ext, 90, fo));
+    CHECK(fo.lo[0] == r0.lo[0] && fo.hi[0] == r0.hi[0] && fo.lo[1] == r0.lo[1] && fo.hi[1] == r0.hi[1]);
+    CHECK(r0.hi[0] - r0.lo[0] < 4000.0f);
+    // the engine's matrices: the texture matrix = V x P x bias (the engine's `tex = bias; tex *= P; tex *= V` multiplies from the left), the box's x / y span [-1, 1]
+    // in the projection, the snap puts the world origin on the texel grid of the [-1, 1] range
+    const float* v = &r0.view[0][0];
+    const float* p = &r0.proj[0][0];
+    CHECK(std::fabs(p[0] * (r0.hi[0] - r0.lo[0]) - 2.0f) < 1e-4f && std::fabs(p[5] * (r0.hi[1] - r0.lo[1]) - 2.0f) < 1e-4f);
+    CHECK(std::fabs(p[10] * (r0.hi[2] - r0.lo[2]) - 1.0f) < 1e-5f);
+    const float texelNdc = 2.0f / 4096.0f;
+    const float ox = v[12] * p[0] + p[12], oy = v[13] * p[5] + p[13];  // the world origin in the box's NDC
+    CHECK(std::fabs(ox / texelNdc - std::round(ox / texelNdc)) < 0.02f && std::fabs(oy / texelNdc - std::round(oy / texelNdc)) < 0.02f);
+    float bias[16];
+    {
+        for (int i = 0; i < 16; ++i) bias[i] = i % 5 == 0 ? 1.0f : 0.0f;
+        bias[0] = 0.5f;
+        bias[5] = -0.5f;
+        bias[12] = bias[13] = 0.5f / 4096.0f + 0.5f;
+        bias[14] = -1e-4f;
+    }
+    // a world point through the camera's clip transform and through the texture matrix: uv = clip * (0.5, -0.5) + 0.5 (+ the half texel), depth = clip z - bias
+    const float w[4] = {5000.0f, 123.0f, -2500.0f, 1.0f};
+    const auto row = [](const float* m, const float* x, float o[4]) {
+        for (int k = 0; k < 4; ++k) o[k] = x[0] * m[k] + x[1] * m[4 + k] + x[2] * m[8 + k] + x[3] * m[12 + k];
+    };
+    float clip[4], tex[4];
+    row(&r0.vp[0][0], w, clip);
+    row(&r0.tex[0][0], w, tex);
+    CHECK(std::fabs(tex[0] - (clip[0] * 0.5f + 0.5f / 4096.0f + 0.5f)) < 2e-4f && std::fabs(tex[1] - (clip[1] * -0.5f + 0.5f / 4096.0f + 0.5f)) < 2e-4f &&
+          std::fabs(tex[2] - (clip[2] - 1e-4f)) < 2e-5f);
+    // with the state from a buffer: the second fit starts from the first's extents (the state carried), a reset restarts
+    std::uint32_t state[32] = {};
+    job.head[1] = 0;
+    sf::Out a, b;
+    std::uint32_t next[32] = {};
+    sf::cpuFit(job, words, state, a, next);
+    sf::cpuFit(job, words, next, b, nullptr);
+    CHECK(a.c[0].lo[0] == b.c[0].lo[0] && a.c[0].hi[1] == b.c[0].hi[1]);  // the same inputs: the same box (the extent grid does not walk)
+    CHECK(b.c[0].ext[0][2] == 1u && a.c[0].ext[0][2] == 0u);  // the calm window counts: 0 after the growth, 1 on the repeat
+    job.head[1] = sf::kJobReset;
+    sf::Out reset;
+    sf::cpuFit(job, words, next, reset, nullptr);
+    CHECK(reset.c[0].ext[0][2] == 0u);
 }
