@@ -482,6 +482,7 @@ private:
         std::uint64_t blas = 0;
         rhi::GpuRef requested;        // the reference the draw's capture was requested with, when `capture` lies inside it (instanced batches)
         bool main = true;              // requested for the main view's solid pass (else for a sun cascade's view: this frame's pose before the main view)
+        bool compute = false;          // a tree: `capture` = the wind compute's output
         bool skin = false;             // written by the skinning compute pass (`capture` = its output; no vertex shader capture)
     };
     // characters skinned by compute (setGpuSkinning)
@@ -516,7 +517,11 @@ private:
         std::uint32_t words[8] = {};
     };
     bool treeWindReady();
-    void recordTreeWind(d3d9::PassContext& ctx);
+    void recordTreeWind(rhi::CommandList& cl);
+    bool treePreActive() const;
+    void observeTreePre(d3d9::Device& dev, const d3d9::ReplaceQuery& q);
+    float preWind_[64] = {};
+    std::uint64_t preWindFrame_ = ~0ull;
     // the compute's verdict on a draw's declaration (cached by declaration id x op class)
     struct TreeLayoutEntry {
         bool ok = false;
@@ -535,6 +540,7 @@ private:
     std::uint32_t passId3_ = 0;
     struct TreeWindStats {
         std::uint64_t jobs = 0, vertices = 0, dispatches = 0, owned = 0, composed = 0, compareJobs = 0, refused = 0, ringFull = 0, dropped = 0;
+        std::uint64_t preDraws = 0, preInstances = 0, preMiss = 0, preNoBlas = 0, preJobs = 0, preWindSame = 0, preWindDiff = 0;  // lat/8: the z pre-pass's tree draws
         std::uint64_t compared = 0, missing = 0, over01 = 0, over1 = 0, windFromWindow = 0, windRegisterStale = 0, rampAssumed = 0, rampMismatch = 0;
         float clsMax[3] = {0.0f, 0.0f, 0.0f};
         std::uint64_t ownedSkip[6] = {};  // owned runs: BLAS not built / no camera / beyond the range / cap / seen / no indices
@@ -868,6 +874,7 @@ private:
         std::uint64_t solidWithSkin = 0, solidNoSkin = 0, solidCaptureSkipped = 0;
         std::uint64_t skinIneligible = 0, skinDraws = 0;  // skinned draws of the cascades / pre-pass the skinning pass could not take (morph targets, dynamic buffer) / took
         std::uint64_t charCurrent = 0, charPrevious = 0, charSkinned = 0;  // characters' BLAS refits: from this frame's capture / the previous frame's / of them by the skinning pass
+        std::uint64_t treeCurrent = 0, treeCurrentCompute = 0, treePrevious = 0, treePreviousCompute = 0, treeStaggered = 0;  // trees' refits (lat/8)
         std::uint64_t capCurrent = 0, capPrevious = 0;  // captures a frame's BLAS refits used: this frame's (the cascades' views) / the previous frame's
         std::uint64_t animatedTrees = 0;  // animated SpeedTrees in the last TLAS
         std::uint64_t volatileBlas = 0;  // ranges that turned volatile (churning instances) in the interval

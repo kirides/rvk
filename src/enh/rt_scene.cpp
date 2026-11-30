@@ -134,7 +134,9 @@ void RtScene::activate() {
     passId_ = dev_.addPass(d3d9::inject::Point::AfterDepthPrepass, "rt.scene", [this](d3d9::PassContext& ctx) { record(ctx); }, this, -100);
     passId2_ = dev_.addPass(d3d9::inject::Point::AfterOpaque, "rt.scene", [this](d3d9::PassContext& ctx) { record(ctx); }, this, -100);
     // F4-5: the animated trees' wind by compute (the frame's observations of the solid pass, before a scene built at AfterOpaque takes them)
-    passId3_ = dev_.addPass(d3d9::inject::Point::AfterOpaque, "rt.tree_wind", [this](d3d9::PassContext& ctx) { recordTreeWind(ctx); }, this, -110);
+    passId3_ = dev_.addPass(d3d9::inject::Point::AfterOpaque, "rt.tree_wind", [this](d3d9::PassContext& ctx) {
+        if (ctx.mainView == 1) recordTreeWind(ctx.cmd);
+    }, this, -110);
     lastLog_ = std::chrono::steady_clock::now();
     iv_ = {};
     spdlog::info("rt: scene: on (TLAS cap {} instances, {} builds / {}k triangles per frame, BLAS budget {} MiB, radius {:.0f})",
@@ -453,6 +455,10 @@ void RtScene::observe(d3d9::Device& dev, const d3d9::ReplaceQuery& q) {
         f81rec.on = true;
     }
     treeTplArm_ = nullptr;  // (treeRunFast arms the full observation below when it wants the template learned)
+    if (q.kind == Kind::SpeedTree && q.phase.view == View::Main && q.phase.pass == Pass::DepthPrepass && treePreActive()) {
+        observeTreePre(dev, q);
+        return;
+    }
     if (f81On_ && q.kind == Kind::SpeedTree && q.phase.view == View::Main && q.phase.pass == Pass::Solid && treeRunFast(dev, q)) return;
     ++iv_.observed;
     const auto skip = [&] { ++iv_.skipped; };
@@ -956,6 +962,7 @@ bool RtScene::treeObserveNoop(const d3d9::CoverQuery& d) {
     const bool solid = d.phase.view == View::Main && d.phase.pass == Pass::Solid;
     if (!z && !solid && d.phase.view != View::Shadow) return false;
     if (d.tag->water != d3d9::draws::Water::None || (d.primitiveType != 4 && d.primitiveType != 5)) return false;
+    if (z && treePreActive()) return false;  // (lat/8: the z pre-pass's trees feed the wind compute)
     if (d.tag->opDesc > 1) {  // (a cascade's leaves feed the trees' capture while treeCascade_; a leaf outside the animated solid pass: "leaves (op > 1)", logged once; the main solid pass's leaves are taken while animated trees are on)
         if ((solid && animated_) || (treeCascade_ && animated_ && d.phase.view == View::Shadow)) return false;
         if (speedTreeLogged_.size() < 16 && !speedTreeLogged_.contains(kWhyLeaves)) return false;
@@ -3529,6 +3536,71 @@ void RtScene::setAnimated(const void* consumer, bool on, float rangeUnits, bool 
     vsVerdict_.clear();
 }
 
+// lat/8: the main view's z pre-pass shows the trees before the TLAS is built: an instance the registry already knows (its BLAS built, seen by an earlier solid pass) gets its
+// wind job now (observeTree with the pre-pass flag: compute only), so this frame's TLAS refits from this frame's wind. A tree the registry has not met yet is left to the
+// solid pass (one frame late once, on arrival).
+bool RtScene::treePreActive() const {
+    static const bool off = [] {
+        char e[8];
+        return GetEnvironmentVariableA("RVK_TREE_PRE", e, sizeof e) > 0 && e[0] == '0';
+    }();
+    return !off && animated_ && treeWind_ == 1 && treeWindReady_;
+}
+
+void RtScene::observeTreePre(d3d9::Device& dev, const d3d9::ReplaceQuery& q) {
+    ++tw_.preDraws;
+    d3d9::Buffer* vb = q.vertexBuffer;
+    d3d9::Buffer* ib = q.indexBuffer;
+    if (vb == nullptr || ib == nullptr || q.primitives == 0 || q.tag == nullptr || q.decl == nullptr || (q.primitiveType != 4 && q.primitiveType != 5) || vb->ringCopied() ||
+        ib->ringCopied() || q.vertexStride < 12) {
+        return;
+    }
+    const auto known = blasByKey_.find(keyOf(q));
+    Blas* b = known != blasByKey_.end() ? known->second : nullptr;
+    if (b == nullptr || b->state != BlasState::Built) {
+        ++tw_.preNoBlas;
+        return;
+    }
+    const auto rowsAt = [&](std::uint32_t reg, rt::Rows& rows) {
+        if (q.objectRows != nullptr && !q.instanced && reg == kInstanceDataBase + 1) {
+            for (std::uint32_t r = 0; r < 3; ++r) std::memcpy(&rows[r * 4], q.objectRows + 4 * r, sizeof(float) * 4);
+            return rt::finite(rows);
+        }
+        for (std::uint32_t r = 0; r < 3; ++r) std::memcpy(&rows[r * 4], dev.vsConstant(reg + r), sizeof(float) * 4);
+        return rt::finite(rows);
+    };
+    TreeBatch batch;
+    if (!q.instanced) {
+        rt::Rows rows;
+        if (!rowsAt(kInstanceDataBase + 1, rows)) return;
+        rt::Registry::Instance* in = registry_.find(rt::instanceKey(b->id, rows));
+        if (in == nullptr) return void(++tw_.preMiss);
+        observeTree(dev, q, *b, *in, rows, batch, 0, 1);
+        return;
+    }
+    const Layout layout = layoutOf(q.decl);
+    if (!layout.positionOk || layout.unsupported || layout.instanceStream < 0) return;
+    const std::uint32_t n = std::min(q.instances, kMaxBatch);
+    float index[kMaxBatch];
+    if (!readInstanceIndex(dev, layout.instanceStream, layout.instanceOffset, n, index)) {
+        // (an owned run's stream cannot be read back: the identity ramp every tree batch has, as the solid pass assumes it)
+        for (std::uint32_t i = 0; i < n; ++i) index[i] = static_cast<float>(i);
+        ++tw_.rampAssumed;
+    }
+    for (std::uint32_t i = 0; i < n; ++i) {
+        if (index[i] != static_cast<float>(i)) continue;  // (the capture / job of instance k is the batch's k-th: only the identity ramp)
+        rt::Rows rows;
+        if (!rowsAt(kInstanceDataBase + 4 * i + 1, rows)) continue;
+        rt::Registry::Instance* in = registry_.find(rt::instanceKey(b->id, rows));
+        if (in == nullptr) {
+            ++tw_.preMiss;
+            continue;
+        }
+        ++tw_.preInstances;
+        observeTree(dev, q, *b, *in, rows, batch, i, n);
+    }
+}
+
 // An animated SpeedTree (the draw of the main view's solid pass): its vertex shader's capture variant writes the wind-animated
 // world positions into the frame's ring; the next frame's AfterDepthPrepass build refits a BLAS of its own from them
 // (buildDynamic), and the TLAS takes it instead of the rest-pose instance of the registry (same key)
@@ -3538,6 +3610,7 @@ void RtScene::observeTree(d3d9::Device& dev, const d3d9::ReplaceQuery& q, Blas& 
     // vertex shader's world-position operand (header bit 31). Owned runs (Full) cannot capture: unchanged there
     const bool casc = q.phase.view == View::Shadow;
     const bool replay = dev.ownedReplayActive();
+    const bool pre = q.phase.view == View::Main && q.phase.pass == Pass::DepthPrepass;  // (lat/8: the z pre-pass's sighting: compute only, this frame's wind before the TLAS)
     if (casc && (!treeCascade_ || !animated_ || replay)) return;
     ++(casc ? iv_.cascTreeDraws : iv_.treeDraws);
     const auto skip = [&](int why) {
@@ -3585,7 +3658,7 @@ void RtScene::observeTree(d3d9::Device& dev, const d3d9::ReplaceQuery& q, Blas& 
     const TreeLayoutEntry* tl = !casc && treeWind_ != 0 && treeWindReady() ? &treeLayout(q) : nullptr;  // (a cascade's draw: the capture variant only)
     const bool compute = tl != nullptr && tl->ok && index < kMaxBatch && kInstanceDataBase + 4 * index + 3 < kInstanceDataEnd;
     if (tl != nullptr && !compute) ++tw_.refused;
-    const bool capture = !replay && (!compute || treeWind_ == 2);
+    const bool capture = !replay && !pre && (!compute || treeWind_ == 2);
     if (!compute && !capture) return;
     if (capture) {
         if (batch.base.null()) {
@@ -3611,6 +3684,7 @@ void RtScene::observeTree(d3d9::Device& dev, const d3d9::ReplaceQuery& q, Blas& 
     }
     rhi::GpuAddr cap = capture ? batch.base.plus(static_cast<std::int64_t>(index) * slots * 32) : rhi::GpuAddr{};
     rhi::GpuRef requested = capture ? batch.base.ref : rhi::GpuRef{};
+    bool usedCompute = false;
     if (compute) {
         const rhi::GpuAddr vb = q.vertexBuffer != nullptr ? q.vertexBuffer->gpuAddress() : rhi::GpuAddr{};
         const std::int64_t at = static_cast<std::int64_t>(q.vertexOffset) + static_cast<std::int64_t>(q.baseVertex) * q.vertexStride;
@@ -3638,6 +3712,13 @@ void RtScene::observeTree(d3d9::Device& dev, const d3d9::ReplaceQuery& q, Blas& 
                 ++tw_.windFromWindow;
                 if (std::memcmp(wind, dev.vsConstant(14), 16u * 16u) != 0) ++tw_.windRegisterStale;
             }
+            // lat/8: the z pre-pass's wind constants against the solid pass's (the pose of a pre-pass job must be the pose of the draw)
+            if (pre) {
+                std::memcpy(preWind_, wind, sizeof(preWind_));
+                preWindFrame_ = frame;
+            } else if (preWindFrame_ == frame) {
+                ++(std::memcmp(preWind_, wind, sizeof(preWind_)) == 0 ? tw_.preWindSame : tw_.preWindDiff);
+            }
             std::memcpy(c, wind, 16u * 16u);                                                       // c14..c29
             std::memcpy(c + 16 * 4, dev.vsConstant(kInstanceDataBase + 4 * index), 4u * 16u);  // the instance's row c32 + 4 i ..
             TreeJob j;
@@ -3652,12 +3733,14 @@ void RtScene::observeTree(d3d9::Device& dev, const d3d9::ReplaceQuery& q, Blas& 
             std::memcpy(j.words, tl->words, sizeof(j.words));
             treeJobs_.push_back(j);
             ++(replay ? tw_.owned : tw_.composed);
+            if (pre) ++tw_.preJobs;
             if (capture) ++tw_.compareJobs;
             g_treeWindJobs.fetch_add(1, std::memory_order_relaxed);
             if (replay) g_treeWindOwned.fetch_add(1, std::memory_order_relaxed);
             // the scene takes the compute's output (a compare keeps the capture as its reference only)
             cap = out.addr();
             requested = out.ref;
+            usedCompute = true;
         }
     }
     DynBlas& db = dynBlas_[in.key];
@@ -3667,6 +3750,7 @@ void RtScene::observeTree(d3d9::Device& dev, const d3d9::ReplaceQuery& q, Blas& 
     }
     DynDraw d{in.key, cap, indices, slots, b.triangles, index32, false, true, b.id, requested};
     d.main = !casc;
+    d.compute = usedCompute;
     dyn_.push_back(d);
     ++(casc ? dynTreesCasc_ : dynTrees_);
     if (capture) ++(casc ? iv_.cascTreeCaptured : iv_.treeCaptured);
@@ -3937,6 +4021,8 @@ void RtScene::buildDynamic(rhi::CommandList& cl, std::uint64_t frame) {
     if (!dynamic_) return;
     if (dynFrame_ != frame) rollDyn(frame);
     recordSkin(cl);
+    // lat/8: the z pre-pass's tree jobs (this frame's wind) run before the refits; the solid pass's (trees the z pass did not show) at AfterOpaque as before
+    recordTreeWind(cl);
     {
         std::unordered_set<std::uint64_t> taken;
         for (const DynDraw& d : dyn_) {
@@ -3947,6 +4033,10 @@ void RtScene::buildDynamic(rhi::CommandList& cl, std::uint64_t frame) {
             dynUse_.push_back(d);
             dynUse_.back().built = false;
             ++iv_.capCurrent;
+            if (d.tree) {
+                ++iv_.treeCurrent;
+                if (d.compute) ++iv_.treeCurrentCompute;
+            }
             if (!d.tree) {
                 ++iv_.charCurrent;
                 if (d.skin) ++iv_.charSkinned;
@@ -3960,6 +4050,10 @@ void RtScene::buildDynamic(rhi::CommandList& cl, std::uint64_t frame) {
             dynUse_.push_back(d);
             dynUse_.back().built = false;
             ++iv_.capPrevious;
+            if (d.tree) {
+                ++iv_.treePrevious;
+                if (d.compute) ++iv_.treePreviousCompute;
+            }
             if (!d.tree) ++iv_.charPrevious;
         }
         // the motion chain (the main view's vertex shader reads the previous main-view capture of the draw)
@@ -4008,7 +4102,9 @@ void RtScene::buildDynamic(rhi::CommandList& cl, std::uint64_t frame) {
         // the wind moves slowly: a tree's BLAS is refitted every other frame (staggered by its key), the BLAS of the frame before
         // stands in (its instance still takes the capture of this frame for the materials' vertex reads); a refit costs the
         // driver about a microsecond of command recording each, 100 trees in range are the bulk of the pass
-        if (update && d.tree && ((frame + (d.key >> 7)) & 1u) != 0) {
+        // (lat/8, Full with the wind compute: every tree every frame, a stand-in BLAS would be a frame old; the periodic rebuild below stays staggered)
+        if (update && d.tree && !treePreActive() && ((frame + (d.key >> 7)) & 1u) != 0) {
+            ++iv_.treeStaggered;
             skippedRefits.push_back(i);
             continue;
         }
@@ -4297,7 +4393,9 @@ void RtScene::destroyTreeWind() {
 const RtScene::TreeLayoutEntry& RtScene::treeLayout(const d3d9::ReplaceQuery& q) {
     static const TreeLayoutEntry kNone{};
     if (q.decl == nullptr || q.tag == nullptr) return kNone;
-    const std::uint32_t op = q.tag->opDesc > 1 ? 2u : q.tag->opDesc;
+    // (the z pre-pass tags carry more than the op in the high bits, e.g. 4915201 = 0x4B0001: the op is the low half)
+    const std::uint32_t od = q.tag->opDesc & 0xFFFFu;
+    const std::uint32_t op = od > 1 ? 2u : od;
     const std::uint64_t key = q.decl->id() * 4 + op;
     auto [it, fresh] = treeLayouts_.try_emplace(key);
     if (!fresh) return it->second;
@@ -4308,7 +4406,7 @@ const RtScene::TreeLayoutEntry& RtScene::treeLayout(const d3d9::ReplaceQuery& q)
         els.push_back({e.stream, e.offset, e.type, e.usage, e.usageIndex});
         d += std::format(" {}{}@{}+{}:t{}", e.usage, e.usageIndex, e.stream, e.offset, e.type);
     }
-    const treewind::Layout l = treewind::layoutOf(els, q.tag->opDesc);
+    const treewind::Layout l = treewind::layoutOf(els, od);
     TreeLayoutEntry& t = it->second;
     t.ok = l.ok && q.vertexStride >= 12 && q.vertexStride % 4 == 0 && q.vertexOffset % 4 == 0;
     t.cls = l.cls;
@@ -4326,14 +4424,13 @@ const RtScene::TreeLayoutEntry& RtScene::treeLayout(const d3d9::ReplaceQuery& q)
 
 // one dispatch for the frame's tree jobs (every observation of the main view's solid pass, composed draws and owned runs), at AfterOpaque: the same frame the
 // capture would have run in, so the next frame's refit (buildDynamic: the previous frame's captures) takes the outputs unchanged
-void RtScene::recordTreeWind(d3d9::PassContext& ctx) {
-    if (ctx.mainView != 1 || treeJobs_.empty()) return;
+void RtScene::recordTreeWind(rhi::CommandList& cl) {
+    if (treeJobs_.empty()) return;
     if (treeJobsEpoch_ != dev_.game().memoryEpoch() || treeWind_ == 0 || !treeWindReady()) {
         tw_.dropped += treeJobs_.size();
         treeJobs_.clear();
         return;
     }
-    rhi::CommandList& cl = ctx.cmd;
     const std::uint32_t n = static_cast<std::uint32_t>(std::min<std::size_t>(treeJobs_.size(), 1024));
     std::uint32_t chunks = 0;
     for (std::uint32_t i = 0; i < n; ++i) chunks += (treeJobs_[i].slots + 63) / 64;
@@ -5287,6 +5384,8 @@ void RtScene::logStats(bool force) {
                      "volatile ranges {}; tree draws {} ({} beyond the range, {} captured); BLAS refits from this frame's capture {} / the previous frame's {}; characters: {} from this frame's pose ({} skinned by compute) / {} from the previous frame's (skinning pass: {} draws taken, {} not eligible; solid-pass draws {} with / {} without a job, {} without a capture request); capture variant needs vertexPipelineStoresAndAtomics: {})",
                      iv_.dynamic - iv_.animatedTrees, iv_.animatedTrees, dynBlas_.size(), dynBuilt_, dynRefit_, iv_.volatileBlas, iv_.treeDraws, iv_.treeFar, iv_.treeCaptured, iv_.capCurrent, iv_.capPrevious,
                      iv_.charCurrent, iv_.charSkinned, iv_.charPrevious, iv_.skinDraws, iv_.skinIneligible, iv_.solidWithSkin, iv_.solidNoSkin, iv_.solidCaptureSkipped, dev_.game().gameCaps().vertexStores ? "yes" : "no");
+        spdlog::info("rt: scene: tree BLAS refits (interval, trees only): {} from this frame's pose ({} by compute) / {} from the previous frame's ({} by compute); refits skipped by the stagger {}",
+                     iv_.treeCurrent, iv_.treeCurrentCompute, iv_.treePrevious, iv_.treePreviousCompute, iv_.treeStaggered);
         if (treeCascade_) {
             spdlog::info("rt: scene: cascade trees (interval): {} draws seen in the sun cascades' views, {} captured, {} left to the main view, {} already captured by another cascade, {} over budget",
                          iv_.cascTreeDraws, iv_.cascTreeCaptured, iv_.cascTreeMain, iv_.cascTreeDup, iv_.cascTreeBudget);
@@ -5302,6 +5401,9 @@ void RtScene::logStats(bool force) {
                               tw_.compareJobs, tw_.compared, tw_.maxErr, tw_.clsMax[0], tw_.clsMax[1], tw_.clsMax[2], tw_.over01, tw_.over1, tw_.missing, tw_.windFromWindow,
                               tw_.windRegisterStale);
         }
+        spdlog::info("rt: tree wind pre-pass (5 s): {} z draws seen ({} instances found in the registry, {} not yet known, {} without a built BLAS), {} jobs from them (the rest of the jobs: solid pass), "
+                     "wind constants of the pre-pass vs the solid pass's draws: {} equal / {} differing",
+                     tw_.preDraws, tw_.preInstances, tw_.preMiss, tw_.preNoBlas, tw_.preJobs, tw_.preWindSame, tw_.preWindDiff);
         spdlog::info("rt: tree wind (5 s): {}, {} tree instances by compute ({} from owned runs, {} from composed draws), {} vertices, {} dispatches, captures requested {}, "
                      "declarations refused {}, ring full {}, dropped {}; tree batches with the identity instance stream assumed {} (readable but not 0, 1, 2, ...: {}); "
                      "owned-run instances without a job: BLAS not built {}, no camera {}, beyond the range {}, cap {}, already taken {}, no indices {}{}",
