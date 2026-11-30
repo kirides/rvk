@@ -57,6 +57,7 @@ private:
         engine::shadowmaps::GpuFit fit;         // the CPU path's inputs / results this frame
         std::uint8_t cpuTable[sdsmfit::kTableBlocks * sdsmfit::kTableBlockBytes]{};  // the CPU view table's cascade slots at record time
         bool cpuTableValid = false;
+        std::uint32_t cpuTableSet = 0;  // bit b: that block was written in the frame (an unwritten slot holds an older frame's content, nothing draws from it)
     };
     struct Stats;
     void record(d3d9::PassContext& ctx);

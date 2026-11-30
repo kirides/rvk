@@ -27,7 +27,7 @@ struct SdsmGpu::Stats {
     // the compare against the CPU fit and the engine's matrices
     std::uint64_t cascades = 0, statusBad = 0, boxBad = 0, snapFlips = 0, marginBad = 0, extBad = 0;
     std::uint64_t matSnapFlips = 0, matSkipped = 0, matChecked = 0, matElems = 0, matExact = 0, matBad = 0;
-    std::uint64_t tableCpuPrev = 0, tableChecked = 0, tableColBad = 0, tableRestBad = 0, tableCpuBad = 0, tableCpuChecked = 0;
+    std::uint64_t tableCpuPrev = 0, tableChecked = 0, tableColBad = 0, tableRestBad = 0, tableCpuBad = 0, tableCpuChecked = 0, tableCpuUnset = 0;
     double maxBox = 0.0, maxMargin = 0.0, maxExt = 0.0, maxView = 0.0, maxProj = 0.0, maxTex = 0.0, maxVp = 0.0, maxTableCpu = 0.0;
     int detail = 0;  // detail lines logged so far (capped)
     struct Hist { std::uint64_t counter = 0; float vp[4][16]{}; bool ok[4]{}; } hist[8];  // the engine's view x projection of the last updates (is the CPU table one frame old?)
@@ -296,11 +296,13 @@ void SdsmGpu::record(d3d9::PassContext& ctx) {
         slot->hasTable = ranSame && tableOk;
         slot->fit = fit;
         slot->cpuTableValid = false;
+        slot->cpuTableSet = 0;
         if (tableOk) {
             const shader::abi::ViewBlock2* blocks = vt.shadow();
             for (std::uint32_t b = 0; b < sf::kTableBlocks; ++b) {
                 const std::uint32_t s = b < 4 ? shader::abi::kViewSlotCascade0 + b : shader::abi::kViewSlotDynamicFirst + (b - 4);
                 std::memcpy(slot->cpuTable + b * sf::kTableBlockBytes, &blocks[s], sf::kTableBlockBytes);
+                if (vt.setThisFrame(s)) slot->cpuTableSet |= 1u << b;
             }
             slot->cpuTableValid = true;
         }
@@ -449,7 +451,11 @@ void SdsmGpu::compare(const Slot& s, const sf::Out& same, const sf::Out& cmp, co
                 const auto* cpu = reinterpret_cast<const float*>(s.cpuTable + blk * sf::kTableBlockBytes);
                 bool any = false;
                 for (int k = 0; k < 16; ++k) any = any || cpu[k] != 0.0f;
-                if (!any) continue;  // (that slot was not set this frame)
+                if (!any) continue;  // (never set)
+                if ((s.cpuTableSet & (1u << blk)) == 0) {
+                    ++st.tableCpuUnset;  // not written this frame: no draw reads it, its content is an older frame's
+                    continue;
+                }
                 ++st.tableCpuChecked;
                 for (int k = 0; k < 4; ++k) {
                     for (int r = 0; r < 4; ++r) {
@@ -513,9 +519,9 @@ void SdsmGpu::report() {
                  check_ ? "; read back: " : " (per-cascade fit counts need the check read-back)", sides);
     if (check_) {
         spdlog::info("enh: shadows: sdsm gpu check (5 s): {} fits compared ({} cascades): box max |d| {:.5f} cm, margin {:.2e}, extent {:.2e}; matrices {} checked / {} skipped (box differs) / {} texel-snap flips: view {:.2e} proj {:.2e} tex {:.2e} vp {:.2e}, {} of {} elements bit-identical; "
-                     "CPU table {} blocks (max rel {:.2e}, {} of the mismatches = the previous update's matrix); second table {} blocks; MISMATCHES: status {}, box {} (+{} one-texel snap flips), margin {}, extent {}, matrix elements {}, table columns {} / rest {} / vs CPU {}",
+                     "CPU table {} blocks written this frame (+{} not written: older content, unused) (max rel {:.2e}, {} of the mismatches = the previous update's matrix); second table {} blocks; MISMATCHES: status {}, box {} (+{} one-texel snap flips), margin {}, extent {}, matrix elements {}, table columns {} / rest {} / vs CPU {}",
                      st.compares, st.cascades, st.maxBox, st.maxMargin, st.maxExt, st.matChecked, st.matSkipped, st.matSnapFlips, st.maxView, st.maxProj, st.maxTex, st.maxVp, st.matExact, st.matElems,
-                     st.tableCpuChecked, st.maxTableCpu, st.tableCpuPrev, st.tableChecked, st.statusBad, st.boxBad, st.snapFlips, st.marginBad, st.extBad, st.matBad, st.tableColBad, st.tableRestBad,
+                     st.tableCpuChecked, st.tableCpuUnset, st.maxTableCpu, st.tableCpuPrev, st.tableChecked, st.statusBad, st.boxBad, st.snapFlips, st.marginBad, st.extBad, st.matBad, st.tableColBad, st.tableRestBad,
                      st.tableCpuBad);
     }
     const int detailKept = st.detail;

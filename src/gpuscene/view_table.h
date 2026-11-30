@@ -43,6 +43,8 @@ public:
     bool ensure(d3d9::Device& dev);
     rhi::GpuRef ref() const { return table_.ref(); }
     const shader::abi::ViewBlock2* shadow() const { return table_.shadow().data(); }
+    // true when `slot` was written (set / acquired) in the frame being recorded: the shadow's content of an untouched slot is the LAST write's (no draw of this frame reads it)
+    bool setThisFrame(std::uint32_t slot) const { return slot < kCapacity && setFrame_[slot] == frame_; }
 
     // writes `slot` for this frame; false = refused (not ready, a slot out of range, or this frame's content of the slot differs: counted in conflicts())
     bool set(std::uint32_t slot, const Regs& r);
