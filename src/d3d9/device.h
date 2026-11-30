@@ -1026,6 +1026,20 @@ public:
     void setBatching(bool on);
     // the opaque passes' draws recorded on worker threads (debug.record_threads); applies from the next rendering scope
     void setRecordThreads(bool on) { recordThreadsWanted_ = on; }
+    // Full: the sun cascade scopes (depth-only scopes into a ShadowMap-role image) are recorded at the engine's time but executed on the GPU at AfterDepthPrepass
+    // (a pass at order -150), before the RT scene's TLAS build: no cascade input is read before this frame's z pre-pass (docs/research/shadows.md 10). Wrapper never parks.
+    // `replayPass` false (debug, RVK_CASCADE_PARK=2): no AfterDepthPrepass pass, every frame takes a fallback flush (exercises them in the game)
+    void setCascadePark(bool on, bool replayPass = true);
+    bool cascadePark() const { return cascadePark_; }
+    // tests: scopes held / emitted so far (the emitted ones by every reason)
+    std::uint64_t parkedScopesTotal() const { return parkStats_.parked; }
+    std::uint64_t parkReplayedTotal() const {
+        std::uint64_t n = 0;
+        for (std::uint64_t v : parkStats_.replayed) n += v;
+        return n;
+    }
+    // rvk.log `gpu: cascade park (5 s)`: called once per frame
+    void parkReport();
     bool batching() const { return batching_; }
     // register setters compare a clean stage's registers first: a write that changes nothing keeps its constant block
     // (debug.constant_compare, vulkanize plan.md V1)
@@ -2487,6 +2501,25 @@ private:
     // chunks (kChunkPackets), which it records on worker threads into secondary command buffers while the engine thread
     // goes on; endScope waits for them and executes them in order (+ the debug labels kept in order with the chunks).
     bool wantSecondaryScope() const;            // the current phase's scope is recorded by the record threads
+    // ---- parked cascade scopes (record.cpp; docs/research/shadows.md 10) ----
+    enum class ParkReason : std::uint8_t { AfterDepth, Inject, Submit, Read, Release, Off, Count };
+    struct ParkStats {
+        std::uint64_t parked = 0;                                      // scopes held
+        std::uint64_t replayed[static_cast<std::size_t>(ParkReason::Count)] = {};  // scopes emitted, by what emitted them
+        std::uint64_t flushes[static_cast<std::size_t>(ParkReason::Count)] = {};   // replay calls with work, by reason
+        std::uint64_t frames = 0;                                      // frames with parked scopes
+    };
+    bool parkScope() const;                     // the scope that would begin now is a sun cascade's (depth-only, ShadowMap role)
+    void flushParked(ParkReason why);           // ends the open scope and emits the held ones into the frame list (no-op without any)
+    void parkGuard(const Texture* t) {          // `t` is about to be read: a cascade map must have been drawn
+        if (parkedPending_ != 0 && t != nullptr && t->role() == scene::ImageRole::ShadowMap) flushParked(ParkReason::Read);
+    }
+    bool cascadePark_ = false;                  // setCascadePark
+    bool scopeParked_ = false;                  // the current rendering scope is a parked one
+    std::uint32_t parkedPending_ = 0;           // scopes the backend holds
+    std::uint32_t parkPassId_ = 0;
+    ParkStats parkStats_, parkLast_;
+    std::chrono::steady_clock::time_point parkReported_ = std::chrono::steady_clock::now();
     DrawChunk& currentChunk();                  // the scope's open chunk (built by the D3D9 model)
     void emitPacket(const DrawPacket& p);       // into the scope's open chunk
     void emitClear(const ClearOp& op);

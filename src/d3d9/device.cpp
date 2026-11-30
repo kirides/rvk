@@ -119,6 +119,9 @@ void Device::tagImage(Texture* texture, scene::ImageRole role, const char* label
 }
 
 void Device::forgetImage(Texture* texture) {
+    if (parkedPending_ != 0 && texture != nullptr && texture->role() == scene::ImageRole::ShadowMap && GetCurrentThreadId() == renderThread_) {
+        flushParked(ParkReason::Release);  // (a held scope names the image: it is drawn before the image goes)
+    }
     for (auto& r : roles_) {
         if (r == texture) {
             r = nullptr;
@@ -247,6 +250,8 @@ void Device::inject(inject::Point point) {
     const bool inMain = phases_.view() == scene::View::Main;
     if (!firings_.take(point, inMain)) return;
     RVK_ZONE_DYN(injectZone, inject::name(point));
+    // a pass at any other point may build on the cascades' capture writes (the RT scene at AfterOpaque without a z pre-pass) or read their maps: they run first
+    if (parkedPending_ != 0 && point != inject::Point::BeforeDepthPrepass && point != inject::Point::AfterDepthPrepass) flushParked(ParkReason::Inject);
     syncPhaseRegions();
     const auto t0 = std::chrono::steady_clock::now();
     endRendering();
@@ -321,6 +326,7 @@ bool Device::runPassNow(const char* name, const std::function<void(PassContext&)
 
 bool Device::readable(Texture* texture, rhi::CommandList& cmd) {
     if (texture == nullptr || texture->isNull()) return false;
+    parkGuard(texture);
     texture->prepareForSampling(cmd);
     texture->lastUseFrame_ = frameValue();
     return texture->rhi().layout() == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -885,6 +891,8 @@ void Device::destroy() {
 void Device::beginFrame(bool continuation) {
     RVK_ZONE("Device::beginFrame");
     game_->beginFrame(continuation);
+    parkedPending_ = 0;  // (the backend dropped what a frame left behind: submitFrame flushes, so none)
+    parkReport();
     viArena_.clear();  // every chunk of the last submission has been recorded and executed
     dynArena_.clear();
     lastVi_ = nullptr;
@@ -975,7 +983,7 @@ void Device::regionBegin(const char* name, std::uint32_t index) {
     r.index = index;
     formatLabel(r.text, name, index);
     r.marked = false;
-    if (rendering_ && scopeSecondary_) {
+    if (rendering_ && scopeSecondary_ && !scopeParked_) {  // (a parked scope's labels would be emitted at replay, out of order with these: its regions stay in the frame list)
         scopeLabel(true, r.text);  // in order with the scope's chunks
     } else {
         game_->labelBegin(r.text);
@@ -989,7 +997,7 @@ void Device::regionBegin(const char* name, std::uint32_t index) {
 void Device::regionEnd() {
     if (!regionsOn_ || regionCount_ == 0) return;
     --regionCount_;
-    if (rendering_ && scopeSecondary_) {
+    if (rendering_ && scopeSecondary_ && !scopeParked_) {  // (a parked scope's labels would be emitted at replay, out of order with these: its regions stay in the frame list)
         scopeLabel(false, nullptr);
     } else {
         game_->labelEnd();
@@ -1130,6 +1138,7 @@ PerfStats Device::takePerf() {
 void Device::submitFrame(bool presenting) {
     RVK_ZONE("Device::submitFrame");
     endRendering();
+    flushParked(ParkReason::Submit);  // (a frame without an AfterDepthPrepass, a mid-frame flush, a menu / loading frame)
     regionsClose();  // a submission's command buffer must not end with labels open
     const auto t0 = std::chrono::steady_clock::now();
     game_->submitFrame(presenting ? "present blit + barriers since the last pass" : "copies + barriers since the last pass (flush)");
@@ -3472,6 +3481,7 @@ bool Device::loadSurfaceFromSurface(Texture* dst, std::uint32_t dstLevel, const 
         }
     }
     endRendering();
+    parkGuard(src);
     src->prepareForSampling(game_->frameCommands());  // pending file data first
     Surface* srcSurface = src->surface(srcLevel, 0);
     if (dst->isRenderTarget()) {

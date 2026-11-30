@@ -322,6 +322,10 @@ struct RenderingInfo {
     VkAttachmentLoadOp stencilLoad = VK_ATTACHMENT_LOAD_OP_LOAD;
     VkAttachmentStoreOp stencilStore = VK_ATTACHMENT_STORE_OP_STORE;
     std::uint32_t width = 0, height = 0;
+    // A parked scope (docs/research/shadows.md 10): the backend records nothing into the frame list at beginScope / endScope; the scope's attachments,
+    // load ops and chunks are held and emitted, in order, by GameDevice::replayParked (transitions, clears, begin, chunks, end happen there). Needs
+    // `secondary` = true (the draws are chunks). Full's sun cascade scopes.
+    bool parked = false;
 };
 
 // How the shaders that follow use a buffer (CommandList::bufferBarrier)

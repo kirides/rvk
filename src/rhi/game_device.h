@@ -623,6 +623,11 @@ public:
     virtual void endScope() = 0;
     // hand a chunk of packets to the backend (recorded on a worker thread when the scope began secondary)
     virtual void scopeChunk(DrawChunk&& chunk) = 0;
+    // Parked scopes (RenderingInfo::parked, docs/research/shadows.md 10): the scopes held since the last replay (0 = none). replayParked emits them into the frame's
+    // main list now, in the order they were begun, with the host-side layout / resource state following the replay: no scope may be open (the caller ends it:
+    // a parked scope that is still open is ended first). Host state that other code reads (image layouts, capture pool states) changes at replay time.
+    virtual std::uint32_t parkedScopes() const { return 0; }
+    virtual void replayParked() {}
     // record one packet into the frame's command list now (the inline path: not batched, not threaded)
     virtual void applyDrawPacket(const DrawPacket& packet) = 0;
     // a debug label in order with the scope's chunks (labels of the region stack inside a threaded scope)

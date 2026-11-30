@@ -986,6 +986,17 @@ bool HalDevice::create(const Options& options, const eCAPIDevice::eSAPIStartPara
             reg.onChange(*s, [applyMaterials](const settings::Setting&) { applyMaterials(); }, this);
         }
     }
+    {
+        // latency item 2 (docs/research/shadows.md 10): Full executes the sun cascade scopes at AfterDepthPrepass (recorded at the engine's time, held by the backend);
+        // RVK_CASCADE_PARK=0 = the immediate path (A/B). Wrapper never parks. (the Win32 environment: the proxy sets -Environment variables there, the CRT's copy is stale)
+        static const char parkEnv = [] {  // '0' off, '2' = no replay pass (every frame takes a fallback flush: debug), else on
+            char e[8]{};
+            return GetEnvironmentVariableA("RVK_CASCADE_PARK", e, sizeof e) > 0 ? e[0] : '1';
+        }();
+        auto applyPark = [this] { dev_.setCascadePark(parkEnv != '0' && renderMode() == RenderMode::Full, parkEnv != '2'); };
+        applyPark();
+        if (rs.rendererMode != nullptr) reg.onChange(*rs.rendererMode, [applyPark](const settings::Setting&) { applyPark(); }, this);
+    }
     if (rs.shadowStride != nullptr) {
         // debug.shadow_stride: 0 = auto (Full: every frame, so no cascade input is a frame old; Wrapper: every 2nd frame like before), 1..4 forces a stride
         auto applyStride = [this, stride = rs.shadowStride] {
