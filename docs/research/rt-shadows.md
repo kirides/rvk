@@ -422,7 +422,6 @@ for the denoiser to remove, and its reprojection would only add history and ghos
 GI is probe-based (rtgi.md 20) and not a denoiser case. Revisit if the RT shadows ever trace below one ray per pixel (then a purpose-built or SVGF-style filter, not FFX's).
 
 ## 14. Opaque-first shadow rays measured: not adopted (2026-11-11)
-
 `rvkRtVisibilityOpaqueFirst` (rt-reflections.md 3.3.1: the opaque instances first, any hit ends the ray; then the cut-outs only) instead of the one query
 in `rt_shadow_trace.comp`. Switch: `rt.reflection_tweaks` bit 128 (run time; `RtShadows::Settings::opaqueFirst` -> `RtShadowParams.mode.w`), default
 one query.
@@ -443,3 +442,18 @@ one query.
   (lit ground, rays through leaves) pays two traversals, and the leaves are the cut-outs; a ray that opaque geometry blocks saves the leaves' alpha tests.
   The water's reflection rays are different (water.rt kept it: mostly blocked by opaque shore geometry). **Not adopted**: the one query stays the default,
   bit 128 stays as the A/B for later scenes. A per-pixel choice (opaque first only where the history says "blocked") is untested.
+## 15. Player report: bright flat edge lines indoors with RT shadows (2026-11-30, NOT reproduced)
+
+Report (Wrapper, `shadows.rt = near`, quality low, fit engine, 1024 maps): in a dark storeroom, looking toward the door to the sunlit outside,
+corners / plank edges / barrels / the hero's shirt and shield rim turn bright as in direct sun; another direction is dark.
+Scenario `mods/rvk_leakcam` (QuickSave = the player's Risen_Save_0012, orbit camera around the hero, `hour=` pins the clock, `dps=` a continuous turn
+with a picture burst; `run.ps1 -QuickSave ... -Mods rvk_leakcam -Scenario rvk_leakcam -Param steps=12,hour=12`).
+Tried [C]: the player's settings on the shipped defaults; hours 6.5 / 7.5 / 8 / 10 / 12 / 14 / 16 / 17 / 18.5; 12 yaw steps and a 90 deg/s turn burst;
+`upscale.mode = quality` (FSR, jitter); a GPU-AV validated first run (no messages). No frame showed bright edges: the room stays dark, sun patches only by the door.
+`shadows.debug = rt_term` / `cascade_term` agree indoors. In views where the engine renders no cascades (`shadowDepthMaps() == 0`, about a third of
+the yaws here) the RT pass skips and `rt_term` shows 1 everywhere (debug mode 4 is `lerp(1, rtVis, 0)`): the debug view, not a leak.
+Code candidates (unverified, no repro): (1) `rt_shadow_trace` counts `dot(dir, N) < 0.02` as lit, so every surface facing away from the sun (and pixels with a
+bad depth-derived normal: 1 px features, plank gaps, silhouettes) gets mask 1 and relies on the material's N.L, where the cascade path gives 0;
+(2) the TLAS holds instances seen in the last 3 frames, so a roof / wall seen only by a skipped cascade update can be missing; (3) GPU-specific ray query
+behaviour (the player's GPU is unknown; two driver defects were already worked around, section 14). Needed: the player's GPU / driver, resolution,
+`upscale.mode`, game time + weather of the bad frame, or a capture of a bad frame.
