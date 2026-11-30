@@ -63,6 +63,30 @@ static_assert(sizeof(Out) == 16 + 4 * 352);
 inline constexpr std::uint32_t kStateBytes = 8 * 16;
 inline constexpr std::uint32_t kTableBlocks = 8, kTableBlockBytes = 640;
 
+// ---- S3: the mask's finalize (shaders/shadows/shadow_finalize.comp.hlsl, docs/research/shadows.md 10.4) ----
+// The enhanced mask reads the cascade rows the engine's post_SSM draw carries (DepthToShadowMatrix = D x the cascade's texture matrix, built from the engine's sphere
+// box) and scalars derived from them. For a cascade on the GPU fit the rows are R_gpu = R_e x (TEX_e^-1 x TEX_gpu) (in the rows convention below) and the scalars are
+// recomputed from them; the result is one device block the mask / soft passes read (ShadowBlock::fit) instead of the CPU's rows / texel / softR.
+struct FinalizeIn {
+    std::uint32_t head[4];   // x cascades (1..3), y bit c = cascade c is on the GPU fit, zw 0
+    float scale[4];          // the camera's m00 / F, m11 / F, 1 / F (Shadows::drawMask's `scale`), w 0
+    float soft[4];           // x 0.5 * (the sun cone's 2 tan) * the soft caster height (0 = the soft shadow's search radius is not wanted), y search min, z search max, w softness
+    float twCpu[4];          // the CPU's texel world size per cascade (used for the cascades that are not on the GPU fit)
+    float invTex[3][16];     // per cascade: the inverse of the engine's texture matrix (split +0xa0, rows)
+};
+static_assert(sizeof(FinalizeIn) == 64 + 3 * 64);
+struct MaskGpu {
+    float cascade[12][4];    // rows 4c..4c+3 of cascade c's DepthToShadowMatrix (the block's `cascade`, the GPU fit's for the cascades on it)
+    float texel[3][4];       // the block's `texel`: x size, y 1 / size, z tap spacing, w shadow depth per texel
+    float softR[4];          // the block's `softR`
+};
+static_assert(sizeof(MaskGpu) == 256);
+inline constexpr std::uint32_t kMaskGpuOutCascade = 16, kMaskGpuOutStride = 352, kMaskGpuOutTex = 256;  // Out::c[c].tex's byte offset in Out
+// pure CPU reference: block rows (12 x 4) / texel (3 x 4) as the CPU mask pass built them, the fit's texture matrices (3 x 16, rows)
+void finalizeMask(const FinalizeIn& in, const float rows[12][4], const float texel[3][4], const float gpuTex[3][16], MaskGpu& out);
+// the inverse of a row-major 4x4 (double precision inside); false when singular
+bool invert4(const float m[16], float out[16]);
+
 // the reduction's order-preserving word of a float (sdsm_reduce.comp.hlsl sdsmEnc) and back
 std::uint32_t encode(float v);
 float decode(std::uint32_t u);

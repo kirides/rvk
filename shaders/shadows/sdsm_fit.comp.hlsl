@@ -275,15 +275,23 @@ void CSMain(uint tid : SV_GroupIndex) {
     GroupMemoryBarrierWithGroupSync();
     if (tid < count) fitCascade(tid, head.w, int(head.z), head.y);
     GroupMemoryBarrierWithGroupSync();
-    if (pc.misc.x != 0u) {
+    // S3: the cascades whose job flag (bits 8..11) is set get c0..c3 of their view table slots (4 + c meshes, 8 + c trees) replaced IN PLACE by the columns of view x
+    // projection; the thread that reads an element of the second-table copy writes the same element (no race between the two)
+    uint inplace = (head.y >> 8) & 15u;
+    bool copyOn = pc.misc.x != 0u;
+    if (copyOn || inplace != 0u) {
         for (uint b = 0u; b < 8u; ++b) {
             uint c = b & 3u;
             uint slot = b < 4u ? 4u + b : 8u + (b - 4u);
             bool ok = gsOk[c] != 0u;
+            bool wr = ok && ((inplace >> c) & 1u) != 0u;
             for (uint k = tid; k < 40u; k += 64u) {
-                float4 v = rvkRawLoad<float4, 16>(rvkAddrAdd(rvkAddr(pc.table), slot * 640u + k * 16u));
-                if (k < 4u && ok) v = gsVp[c][k];
-                rvkRwStore<float4, 16>(rvkAddrAdd(rvkAddr(pc.copy), b * 640u + k * 16u), v);
+                if (copyOn) {
+                    float4 v = rvkRawLoad<float4, 16>(rvkAddrAdd(rvkAddr(pc.table), slot * 640u + k * 16u));
+                    if (k < 4u && ok) v = gsVp[c][k];
+                    rvkRwStore<float4, 16>(rvkAddrAdd(rvkAddr(pc.copy), b * 640u + k * 16u), v);
+                }
+                if (wr && k < 4u) rvkRwStore<float4, 16>(rvkAddrAdd(rvkAddr(pc.misc.yz), slot * 640u + k * 16u), gsVp[c][k]);
             }
         }
     }

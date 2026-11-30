@@ -412,3 +412,45 @@ TEST(sdsm_gpu_cpu_reference_is_the_fit_and_the_engine_matrices) {
     sf::cpuFit(job, words, next, reset, nullptr);
     CHECK(reset.c[0].ext[0][2] == 0u);
 }
+
+// S3 (shadows.md 10.4): the mask's finalize turns the engine's rows (D x TEX_e, transposed) into D x TEX_gpu without knowing D
+TEST(sdsm_finalize_rows_follow_the_gpu_texture_matrix) {
+    namespace sf = rvk::enh::sdsmfit;
+    const float view[16] = {1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 120, -40, 15, 1};
+    float projE[16], vpE[16], texE[16], snapE[2], projG[16], vpG[16], texG[16], snapG[2];
+    const float loE[3] = {-800, -700, -2000}, hiE[3] = {900, 800, 3000}, loG[3] = {-300, -250, -2000}, hiG[3] = {350, 420, 3000};
+    sf::buildMatrices(view, loE, hiE, 2048, 0.001f, projE, vpE, texE, snapE);
+    sf::buildMatrices(view, loG, hiG, 2048, 0.001f, projG, vpG, texG, snapG);
+    // D: an arbitrary invertible affine map (clip -> world); rows convention: row k of R = column k of D x TEX
+    const float D[16] = {2, 0.1f, 0, 0, 0, 3, 0.2f, 0, 0.3f, 0, 1.5f, 0, 10, -5, 4, 1};
+    const auto mul = [](const float* a, const float* b, float* o) {
+        for (int i = 0; i < 4; ++i)
+            for (int k = 0; k < 4; ++k) o[i * 4 + k] = a[i * 4] * b[k] + a[i * 4 + 1] * b[4 + k] + a[i * 4 + 2] * b[8 + k] + a[i * 4 + 3] * b[12 + k];
+    };
+    float mE[16], mG[16];
+    mul(D, texE, mE);
+    mul(D, texG, mG);
+    float rows[12][4]{}, texel[3][4]{};
+    for (int k = 0; k < 4; ++k)
+        for (int j = 0; j < 4; ++j) rows[k][j] = mE[j * 4 + k];
+    for (int c = 0; c < 3; ++c) { texel[c][0] = 2048; texel[c][1] = 1.0f / 2048; texel[c][2] = 1; texel[c][3] = 1; }
+    sf::FinalizeIn in{};
+    in.head[0] = 1;
+    in.head[1] = 1;
+    in.scale[0] = in.scale[1] = in.scale[2] = 0.001f;
+    in.soft[3] = 1.0f;
+    in.twCpu[0] = 1.0f;
+    CHECK(sf::invert4(texE, in.invTex[0]));
+    float gpuTex[3][16]{};
+    std::memcpy(gpuTex[0], texG, sizeof texG);
+    sf::MaskGpu out;
+    sf::finalizeMask(in, rows, texel, gpuTex, out);
+    float worst = 0.0f;
+    for (int k = 0; k < 4; ++k)
+        for (int j = 0; j < 4; ++j) worst = std::max(worst, std::fabs(out.cascade[k][j] - mG[j * 4 + k]) / std::max(1.0f, std::fabs(mG[j * 4 + k])));
+    CHECK(worst < 2e-5f);
+    // a cascade not on the GPU keeps the CPU's rows
+    in.head[1] = 0;
+    sf::finalizeMask(in, rows, texel, gpuTex, out);
+    CHECK(std::memcmp(out.cascade, rows, sizeof(float) * 16) == 0);
+}

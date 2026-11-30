@@ -41,8 +41,9 @@ struct ShadowBlock {
     float depthRemap[4];
     float soft[4];          // shadows.soft (PCSS): x penumbra width per unit of blocker distance (2 tan of the sun's half angle), y smallest filter radius (texels)
     float softR[4];         // xyz: the blocker search radius of each cascade (texels)
+    std::uint32_t fit[4];   // S3 (shadows.md 10.4): xy the finalize's MaskGpu block (device address pair), z 1 = it replaces cascade / texel / softR (the cascades' same-frame GPU fit), w 0
 };
-static_assert(sizeof(ShadowBlock) == 30 * 16);
+static_assert(sizeof(ShadowBlock) == 31 * 16);
 
 // The view depth (in units of `engineFar`, the depth map's) of a hardware depth `z` under a D3D perspective projection
 // (row-vector convention: z' = (z * m22 + m32) / z); false when the projection is not perspective or z is at infinity
@@ -63,6 +64,7 @@ inline constexpr float kSoftMinRadius = 0.6f;
 SoftParams softParams(float halfAngleDegrees, const float texelWorld[3]);
 
 class RtShadows;
+class SdsmGpu;
 
 class Shadows final : public d3d9::DrawReplacer {
 public:
@@ -91,6 +93,7 @@ public:
     const Settings& settings() const { return settings_; }
     // the ray-traced shadows whose result the mask takes inside their range (enh/rt_shadows; null = cascades only)
     void setRtShadows(const RtShadows* rt) { rt_ = rt; }
+    void setSdsmGpu(SdsmGpu* g) { sdsmGpu_ = g; }  // S3: the same-frame cascade fit's mask finalize (shadows.md 10.4)
 
     // the shadow-mask pass of the main view
     bool handles(d3d9::draws::Kind kind, d3d9::scene::Phase phase, const d3d9::draws::Tag& tag) const override;
@@ -116,6 +119,7 @@ private:
 
     d3d9::Device& dev_;
     const RtShadows* rt_ = nullptr;
+    SdsmGpu* sdsmGpu_ = nullptr;
     Settings settings_;
     bool registered_ = false;
     bool failed_ = false;

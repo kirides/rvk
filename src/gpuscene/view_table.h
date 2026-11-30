@@ -42,6 +42,14 @@ public:
     // creates the buffer (once; false = it could not be created: v2 stays off) and tells the device the table's base
     bool ensure(d3d9::Device& dev);
     rhi::GpuRef ref() const { return table_.ref(); }
+    rhi::Buffer* buffer() const { return table_.buffer(); }
+    std::array<std::uint32_t, 2> refRw() const { return table_.refRw(); }
+    // S3 (shadows.md 10.4): a pass writes c0..c3 of the cascade slots (4..11) in place at AfterDepthPrepass: every flush re-uploads those slots so the next frame's head (the
+    // caster compaction's planes, the draws) starts from the CPU's content again
+    void setCascadeOverlay(bool on) {
+        if (cascadeOverlay_ && !on) overlayRestore_ = true;  // (one more upload puts the CPU's content back over what the pass wrote)
+        cascadeOverlay_ = on;
+    }
     const shader::abi::ViewBlock2* shadow() const { return table_.shadow().data(); }
     // true when `slot` was written (set / acquired) in the frame being recorded: the shadow's content of an untouched slot is the LAST write's (no draw of this frame reads it)
     bool setThisFrame(std::uint32_t slot) const { return slot < kCapacity && setFrame_[slot] == frame_; }
@@ -66,7 +74,7 @@ public:
 
 private:
     void build(shader::abi::ViewBlock2& b, const Regs& r) const;
-    bool active_ = false, gpuFailed_ = false, created_ = false;
+    bool active_ = false, gpuFailed_ = false, created_ = false, cascadeOverlay_ = false, overlayRestore_ = false;
     GpuTable<shader::abi::ViewBlock2> table_;
     std::array<std::uint64_t, kCapacity> setFrame_{};  // the frame (1-based) a slot was last set in
     std::uint64_t frame_ = 1;

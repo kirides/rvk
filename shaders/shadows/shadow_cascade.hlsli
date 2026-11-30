@@ -27,7 +27,7 @@ struct CascadeCoord {
 CascadeCoord cascadeCoord(ShadowPtr b, int c, float4 p, float4 px, float4 py) {
     CascadeCoord cc;
     // GLSL: mat4 m = mat4(rows as columns); p * m = (dot(p, row0), .., dot(p, row3)) = mul(M, p) with the rows as rows
-    float4x4 m = float4x4(b.Get().cascade[c * 4], b.Get().cascade[c * 4 + 1], b.Get().cascade[c * 4 + 2], b.Get().cascade[c * 4 + 3]);
+    float4x4 m = float4x4(shadowRow(b, uint(c), 0u), shadowRow(b, uint(c), 1u), shadowRow(b, uint(c), 2u), shadowRow(b, uint(c), 3u));
     float4 t = mul(m, p);
     cc.s = t.xyz / t.w;
     // receiver-plane depth bias: d depth / d uv of the surface (orthographic: the linear part of the rows)
@@ -37,8 +37,8 @@ CascadeCoord cascadeCoord(ShadowPtr b, int c, float4 p, float4 px, float4 py) {
     float det = dx.x * dy.y - dy.x * dx.y;
     float2 g = float2(0.0, 0.0);
     if (abs(det) > 1e-20) g = float2(dy.y * dx.z - dx.y * dy.z, dx.x * dy.z - dy.x * dx.z) / det;  // d depth / d uv
-    float maxSlope = b.Get().params.w * b.Get().texel[c].w;
-    cc.slope = clamp(g * b.Get().texel[c].y, float2(-maxSlope, -maxSlope), float2(maxSlope, maxSlope));
+    float maxSlope = b.Get().params.w * shadowTexel(b, uint(c)).w;
+    cc.slope = clamp(g * shadowTexel(b, uint(c)).y, float2(-maxSlope, -maxSlope), float2(maxSlope, maxSlope));
     return cc;
 }
 
@@ -63,8 +63,8 @@ float gridWeight(float base, float lo, float h, float spacing, uint n, float m) 
 }
 
 float cascadeShadowGrid(ShadowPtr b, int c, CascadeCoord cc, uint n, float z0) {
-    float size = b.Get().texel[c].x;
-    float spacing = b.Get().texel[c].z;
+    float size = shadowTexel(b, uint(c)).x;
+    float spacing = shadowTexel(b, uint(c)).z;
     float h = 0.5 * float(n - 1u);
     float2 base = cc.s.xy * size - 0.5;
     float2 lo = floor(base - h * spacing);  // the first tap's first texel (floors grow with the tap index)
@@ -95,23 +95,23 @@ float cascadeShadowGrid(ShadowPtr b, int c, CascadeCoord cc, uint n, float z0) {
 }
 
 bool inside(CascadeCoord cc, ShadowPtr b, int c, float margin) {
-    float mg = margin * b.Get().texel[c].y;
+    float mg = margin * shadowTexel(b, uint(c)).y;
     float2 m = float2(mg, mg);
     return all(cc.s.xy >= m) && all(cc.s.xy <= 1.0 - m) && cc.s.z <= 1.0;
 }
 
 float cascadeShadow(ShadowPtr b, int c, CascadeCoord cc) {
     uint n = clamp(b.Get().mode.x, 1u, 4u);
-    float size = b.Get().texel[c].x;
-    float spacing = b.Get().texel[c].z;
-    float z0 = cc.s.z - b.Get().params.z * b.Get().texel[c].w;
+    float size = shadowTexel(b, uint(c)).x;
+    float spacing = shadowTexel(b, uint(c)).z;
+    float z0 = cc.s.z - b.Get().params.z * shadowTexel(b, uint(c)).w;
     if (n >= 3u) return cascadeShadowGrid(b, c, cc, n, z0);
     float sum = 0.0;
     float h = 0.5 * float(n - 1u);
     for (uint i = 0u; i < n; ++i) {
         for (uint k = 0u; k < n; ++k) {
             float2 o = (float2(float(k), float(i)) - h) * spacing;  // texels
-            sum += pcfTap(b.Get().maps[c], b.Get().res.y, cc.s.xy + o * b.Get().texel[c].y, size, z0 + dot(cc.slope, o));
+            sum += pcfTap(b.Get().maps[c], b.Get().res.y, cc.s.xy + o * shadowTexel(b, uint(c)).y, size, z0 + dot(cc.slope, o));
         }
     }
     return sum / float(n * n);
@@ -176,10 +176,11 @@ float2 vogelDisk(uint k, uint n, float rot) {
 // the shadow of the pixel in cascade c; `radius` = the filter radius in texels (0 where nothing blocks: no penumbra to denoise)
 float cascadeShadowSoft(ShadowPtr b, int c, CascadeCoord cc, out float radius) {
     uint n = clamp(b.Get().mode.z, 2u, 4u);
-    float size = b.Get().texel[c].x, inv = b.Get().texel[c].y;
-    float z0 = cc.s.z - b.Get().params.z * b.Get().texel[c].w;
-    float rMax = c == 0 ? b.Get().softR.x : c == 1 ? b.Get().softR.y : b.Get().softR.z;
-    float minR = b.Get().soft.y * b.Get().texel[c].z;
+    float size = shadowTexel(b, uint(c)).x, inv = shadowTexel(b, uint(c)).y;
+    float z0 = cc.s.z - b.Get().params.z * shadowTexel(b, uint(c)).w;
+    float3 softR3 = shadowSoftR(b);
+    float rMax = c == 0 ? softR3.x : c == 1 ? softR3.y : softR3.z;
+    float minR = b.Get().soft.y * shadowTexel(b, uint(c)).z;
     uint map = b.Get().maps[c], smp = b.Get().res.y;
     // blocker search: the pixel's own neighbourhood + n rotated taps over the search radius (a gather = 4 depths each)
     float eps = abs(cc.slope.x) + abs(cc.slope.y);  // the plane across a gather's texels
@@ -199,7 +200,7 @@ float cascadeShadowSoft(ShadowPtr b, int c, CascadeCoord cc, out float radius) {
         return 1.0;
     }
     float dz = max(z0 - sum / cnt, 0.0);
-    radius = clamp(0.5 * b.Get().soft.x * dz / b.Get().texel[c].w, minR, rMax);
+    radius = clamp(0.5 * b.Get().soft.x * dz / shadowTexel(b, uint(c)).w, minR, rMax);
     // a hard edge keeps a fixed kernel (the engine's crispness, no flicker); the rotation fades in with the penumbra
     float rot = gSoftRot * smoothstep(minR, 2.0 * minR + 1.0, radius);
     float vis = 0.0;

@@ -24,7 +24,7 @@ float4 PSMain(float4 position : SV_Position) : SV_Target0 {
     float4 py = surfaceStep(b, fragCoord, d, p, float2(0.0, 1.0), dc.down, dc.up);
 
     uint dbg = b.Get().mode.y;
-    float margin = 0.5 * float(clamp(b.Get().mode.x, 1u, 4u)) * max(b.Get().texel[0].z, 1.0) + 1.0;
+    float margin = 0.5 * float(clamp(b.Get().mode.x, 1u, 4u)) * max(shadowTexel(b, 0u).z, 1.0) + 1.0;
 
     // the ray-traced shadow within its range (rt_shadow_*.comp: same depth map, same reconstruction), blended out to the
     // cascades over the last band; its rays see the terrain as well, so the variance map's term goes with it. Where it covers

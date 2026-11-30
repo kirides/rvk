@@ -1,6 +1,7 @@
 #include "enh/sdsm_gpu.h"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -29,11 +30,15 @@ struct SdsmGpu::Stats {
     std::uint64_t matSnapFlips = 0, matSkipped = 0, matChecked = 0, matElems = 0, matExact = 0, matBad = 0;
     std::uint64_t tableCpuPrev = 0, tableChecked = 0, tableColBad = 0, tableRestBad = 0, tableCpuBad = 0, tableCpuChecked = 0, tableCpuUnset = 0;
     double maxBox = 0.0, maxMargin = 0.0, maxExt = 0.0, maxView = 0.0, maxProj = 0.0, maxTex = 0.0, maxVp = 0.0, maxTableCpu = 0.0;
+    // S3: cascades on the GPU fit / on the CPU's matrices (by reason), the mask's finalize
+    std::uint64_t useGpu = 0, useCpu[6]{}, useFrames = 0, finPasses = 0, finCascades = 0, finSkipped = 0;
     int detail = 0;  // detail lines logged so far (capped)
     struct Hist { std::uint64_t counter = 0; float vp[4][16]{}; bool ok[4]{}; } hist[8];  // the engine's view x projection of the last updates (is the CPU table one frame old?)
 };
 
 namespace {
+
+SdsmGpu* g_useOwner = nullptr;  // the instance the UpdateCamera pre-hook asks (one per device)
 
 double steadySeconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
@@ -91,7 +96,23 @@ void SdsmGpu::setActive(bool on, bool check) {
     const bool wasOn = on_;
     on_ = on;
     check_ = check;
+    static const bool useOff = [] {
+        char e[8]{};
+        return GetEnvironmentVariableA("RVK_SDSM_GPU_USE", e, sizeof e) > 0 && e[0] == '0';
+    }();
+    use_ = on && !check && !useOff;  // (the check compares against the CPU's box: the engine must get it)
     sm::setGpuFit(on, check);
+    gpuscene::viewtable().setCascadeOverlay(use_);
+    if (use_) {
+        g_useOwner = this;
+        sm::setGpuUseQuery([]() -> bool {
+            SdsmGpu* o = g_useOwner;
+            return o != nullptr && o->use_ && o->pipeline_ && o->finPipeline_ && !o->failed_ && o->gate_ && o->gate_() && gpuscene::viewtable().active() && gpuscene::viewtable().ready();
+        });
+    } else {
+        if (g_useOwner == this) g_useOwner = nullptr;
+        sm::setGpuUseQuery(nullptr);
+    }
     if (!on) {
         if (passId_ != 0) dev_.removePass(passId_);
         passId_ = 0;
@@ -102,6 +123,10 @@ void SdsmGpu::setActive(bool on, bool check) {
         outSame_.reset();
         outCmp_.reset();
         tableCopy_.reset();
+        if (finBuild_.valid()) finBuild_.get();
+        finPipeline_.reset();
+        maskBuf_.reset();
+        maskFrame_ = {};
         for (Slot& s : slots_) s = {};
         stateFresh_ = true;
         *stats_ = Stats{};
@@ -116,7 +141,8 @@ void SdsmGpu::setActive(bool on, bool check) {
         // (slots' read-back buffers are created with the rest at the first record)
         for (Slot& s : slots_) s = {};
     }
-    spdlog::info("enh: shadows: sdsm gpu fit on (the reduction of this frame at order {}, the fit at {}{})", kReductionOrder, kFitOrder, check_ ? ", check against the CPU fit" : "");
+    spdlog::info("enh: shadows: sdsm gpu fit on (the reduction of this frame at order {}, the fit at {}{}{})", kReductionOrder, kFitOrder, check_ ? ", check against the CPU fit" : "",
+                 use_ ? ", the owned cascades + the mask use it (S3)" : ", compute only: the consumers stay on the CPU path");
 }
 
 bool SdsmGpu::ensureResources(rhi::Device& rdev) {
@@ -138,6 +164,24 @@ bool SdsmGpu::ensureResources(rhi::Device& rdev) {
             spdlog::error("enh: shadows: the sdsm fit pipeline failed: the CPU fit stays in charge this session");
             failed_ = true;
             return false;
+        }
+    }
+    if (use_ && !finPipeline_) {
+        if (!finBuild_.valid()) {
+            finBuild_ = std::async(std::launch::async, [dev = &rdev]() {
+                rhi::ComputePipelineDesc cd;
+                cd.cs.spirv = shader::embedded::spirv("shadows/shadow_finalize.comp");
+                cd.cs.dxil = shader::embedded::dxilOnDemand("shadows/shadow_finalize.comp");
+                cd.name = "shadows.finalize";
+                return dev->createComputePipeline(cd);
+            });
+        } else if (finBuild_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            finPipeline_ = finBuild_.get();
+            if (!finPipeline_) {
+                spdlog::error("enh: shadows: the mask finalize pipeline failed: the GPU fit is not consumed this session (compute only)");
+                use_ = false;
+                gpuscene::viewtable().setCascadeOverlay(false);
+            }
         }
     }
     constexpr VkBufferUsageFlags kUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -203,6 +247,7 @@ void SdsmGpu::record(d3d9::PassContext& ctx) {
     cl.bufferBarrier(*outCmp_, rhi::BufferAccess::ShaderWrite);
     cl.bufferBarrier(*tableCopy_, rhi::BufferAccess::ShaderWrite);
     cl.bindPipeline(*pipeline_);
+    std::uint32_t useMask = 0;  // S3: below
     const auto run = [&](const sf::Job& job, const rhi::Buffer& binsBuf, const std::uint32_t* binsRef, rhi::Buffer& out, bool withTable) {
         rhi::RingAlloc a = game.allocRing(sizeof(sf::Job), 16);
         if (a.ptr == nullptr || a.ref.null()) {
@@ -229,18 +274,44 @@ void SdsmGpu::record(d3d9::PassContext& ctx) {
             const auto tr = vt.ref().pair();
             push.table[0] = tr[0];
             push.table[1] = tr[1];
-            push.misc[0] = 1;
+            push.misc[0] = check_ ? 1u : 0u;  // (the copy is only read back by the check)
+            if (useMask != 0) {
+                const auto rw = vt.refRw();
+                push.misc[1] = rw[0];
+                push.misc[2] = rw[1];
+            }
         }
         (void)binsBuf;
         cl.setPushConstants(&push, sizeof push);
         cl.dispatch(1, 1, 1);
         return true;
     };
+    // S3: which cascades the owned draws read from the GPU fit this frame. Eligible = the engine got the sphere box (fit.use), the cascade scopes are all still held (nothing
+    // replayed before this pass, so the in-place write comes first) and none of the cascade's scope got a draw that carries its own constants (composed: the CPU's matrices)
+    if (use_ && haveSame && tableOk) {
+        ++stats_->useFrames;
+        const auto pf = dev_.parkedFrame();
+        const int count = std::clamp(fit.count, 0, 4);
+        const bool parkOk = pf.scopes != 0 && pf.pending == pf.scopes && static_cast<int>(pf.scopes) >= count && count <= 3;
+        for (int c = 0; c < count; ++c) {
+            if (!fit.use) ++stats_->useCpu[0];                           // a check / warm-up frame, or the owned cascades are not on
+            else if (!fit.c[c].valid) ++stats_->useCpu[1];               // no sphere box for this cascade
+            else if (!parkOk) ++stats_->useCpu[2];                       // the scopes were replayed already / do not match the cascades
+            else if (pf.composed[c] != 0) ++stats_->useCpu[3];           // composed draws in the cascade's scope
+            else {
+                useMask |= 1u << c;
+                ++stats_->useGpu;
+            }
+        }
+        if (useMask != 0) {
+            cl.bufferBarrier(*vt.buffer(), rhi::BufferAccess::ShaderWrite);  // (the compaction's reads at the frame head are done; the cascades' draws come after the barrier below)
+        }
+    }
     bool ranSame = false, ranCmp = false;
     if (haveSame) {
         sf::Job j{};
         fillCascades(j, fit);
-        j.head[1] = (fit.cut || stateFresh_) ? sf::kJobReset : 0u;
+        j.head[1] = ((fit.cut || stateFresh_) ? sf::kJobReset : 0u) | (useMask << 8);
         // the reduction is this frame's: the fit sees no motion (the margin is the fixed one)
         fillReduction(j, meta->lightA, meta->lightT, meta->pos, meta->axes, meta->tanX, meta->tanY, meta->zMin, meta->zMax);
         std::memcpy(j.curPos, j.redPos, sizeof j.curPos);
@@ -283,6 +354,18 @@ void SdsmGpu::record(d3d9::PassContext& ctx) {
         }
     }
     ++stats_->passes;
+    if (useMask != 0) {
+        if (ranSame) {
+            cl.bufferBarrier(*vt.buffer(), rhi::BufferAccess::ShaderRead);  // (the replayed cascade scopes read the slots' c0..c3 through the frame's view pointer)
+            maskFrame_.frame = dev_.stats().frames;
+            maskFrame_.s = MaskState{};
+            maskFrame_.s.mask = useMask;
+            for (int c = 0; c < 4; ++c) std::memcpy(maskFrame_.s.engTex[c], fit.c[c].engTex, sizeof maskFrame_.s.engTex[c]);
+            maskFrame_.s.out = outSame_->shaderRef(0);
+        } else {
+            useMask = 0;
+        }
+    }
     if (slot != nullptr && (ranSame || ranCmp)) {
         cl.bufferBarrier(*outSame_, rhi::BufferAccess::ShaderRead);
         cl.bufferBarrier(*outCmp_, rhi::BufferAccess::ShaderRead);
@@ -496,6 +579,64 @@ void SdsmGpu::compare(const Slot& s, const sf::Out& same, const sf::Out& cmp, co
     }
 }
 
+bool SdsmGpu::maskState(MaskState& out) const {
+    if (!on_ || !use_ || maskFrame_.s.mask == 0 || maskFrame_.frame != dev_.stats().frames) return false;
+    out = maskFrame_.s;
+    return true;
+}
+
+bool SdsmGpu::finalizeMask(d3d9::Device& device, const rhi::RingAlloc& block, const sf::FinalizeIn& in, std::uint32_t fit[4]) {
+    rhi::Device* rdev = device.rhi();
+    MaskState ms;
+    if (rdev == nullptr || block.ptr == nullptr || block.ref.null() || !maskState(ms)) return false;
+    if (!finPipeline_) {
+        ++stats_->finSkipped;  // (the use gate waits for it: not expected)
+        return false;
+    }
+    if (!maskBuf_) {
+        maskBuf_ = rdev->createBuffer({sizeof(sf::MaskGpu), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, rhi::Memory::Device, "shadows mask gpu block"});
+        if (!maskBuf_) return false;
+    }
+    rhi::GameDevice& game = device.game();
+    const rhi::RingAlloc pa = game.allocRing(sizeof(sf::FinalizeIn), 16);
+    if (pa.ptr == nullptr || pa.ref.null()) {
+        ++stats_->noRoom;
+        return false;
+    }
+    std::memcpy(pa.ptr, &in, sizeof in);
+    bool ok = false;
+    device.runPassNow("shadows.finalize", [&](d3d9::PassContext& ctx) {
+        rhi::CommandList& cl = ctx.cmd;
+        cl.bufferBarrier(*maskBuf_, rhi::BufferAccess::ShaderWrite);
+        cl.bindPipeline(*finPipeline_);
+        ShadowFinalizePush push{};
+        push.h.frame = ctx.frameBlock.bits;
+        push.h.passId = 2;
+        const auto br = block.ref.pair(), pr = pa.ref.pair(), rw = maskBuf_->shaderRefRw(0);
+        push.block[0] = br[0];
+        push.block[1] = br[1];
+        push.params[0] = pr[0];
+        push.params[1] = pr[1];
+        push.fit[0] = ms.out[0];
+        push.fit[1] = ms.out[1];
+        push.res[0] = rw[0];
+        push.res[1] = rw[1];
+        cl.setPushConstants(&push, sizeof push);
+        cl.dispatch(1, 1, 1);
+        cl.bufferBarrier(*maskBuf_, rhi::BufferAccess::ShaderRead);
+        ok = true;
+    });
+    if (!ok) return false;
+    const auto rd = maskBuf_->shaderRef(0);
+    fit[0] = rd[0];
+    fit[1] = rd[1];
+    fit[2] = 1;
+    fit[3] = 0;
+    ++stats_->finPasses;
+    stats_->finCascades += static_cast<std::uint64_t>(std::popcount(ms.mask & in.head[1]));
+    return true;
+}
+
 void SdsmGpu::report() {
     Stats& st = *stats_;
     const double now = steadySeconds();
@@ -514,6 +655,11 @@ void SdsmGpu::report() {
         }
         sides += std::format("{}c{}: {} fits, sphere {} [{}], box {:.0f} x {:.0f} cm", sides.empty() ? "" : "; ", c, st.fits[c], st.sideN[c] - st.fits[c], why.empty() ? "-" : why,
                              st.sideX[c] / static_cast<double>(st.sideN[c]), st.sideY[c] / static_cast<double>(st.sideN[c]));
+    }
+    if (use_) {
+        spdlog::info("enh: shadows: sdsm gpu use (5 s): {} frames, cascades on the GPU fit {}, on the CPU's matrices {} (check / lean-off frame or no owned cascades {}, no sphere box {}, scopes replayed early / not matching {}, "
+                     "composed draws in the scope {}); mask finalize: {} passes ({} cascades), skipped {}",
+                     st.useFrames, st.useGpu, st.useCpu[0] + st.useCpu[1] + st.useCpu[2] + st.useCpu[3], st.useCpu[0], st.useCpu[1], st.useCpu[2], st.useCpu[3], st.finPasses, st.finCascades, st.finSkipped);
     }
     spdlog::info("enh: shadows: sdsm gpu (5 s): fits {} passes (no input {}, no reduction {}, no room {}, no cpu table {}){}{}", st.passes, st.noInput, st.noReduction, st.noRoom, st.noTable,
                  check_ ? "; read back: " : " (per-cascade fit counts need the check read-back)", sides);

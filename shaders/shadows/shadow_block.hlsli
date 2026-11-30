@@ -29,9 +29,32 @@ struct ShadowBlock {
                          // reversed-depth remap Device::depthRemap (z' = z + x + y at z = w = 1; 0 when the depth is not reversed)
     float4 soft;         // shadows.soft (PCSS): x penumbra width per unit of blocker distance (2 tan of the sun's half angle), y smallest filter radius (texels), zw 0
     float4 softR;        // xyz the blocker search radius per cascade (texels)
+    uint4 fit;           // S3 (shadows.md 10.4): xy = the finalize's MaskGpu block (read; the cascade rows / texel / softR of the same-frame GPU fit), z = 1 when it replaces `cascade`, `texel`, `softR` above, w 0
 };
 
+// the GPU fit's version of the block's cascade-dependent fields (enh::sdsmfit::MaskGpu), written by shadow_finalize.comp
+struct ShadowGpu {
+    float4 cascade[12];
+    float4 texel[3];
+    float4 softR;
+};
+typedef RVK_REF(ShadowGpu) ShadowGpuPtr;
+
 typedef RVK_REF(ShadowBlock) ShadowPtr;
+
+// the cascade-dependent fields through one place: the block's own (the CPU's, from the engine's matrices) or the finalize's (the same-frame GPU fit)
+float4 shadowRow(ShadowPtr b, uint c, uint k) {
+    if (b.Get().fit.z != 0u) return rvkPtr<ShadowGpu, 16>(b.Get().fit.xy).Get().cascade[c * 4u + k];
+    return b.Get().cascade[c * 4u + k];
+}
+float4 shadowTexel(ShadowPtr b, uint c) {
+    if (b.Get().fit.z != 0u) return rvkPtr<ShadowGpu, 16>(b.Get().fit.xy).Get().texel[c];
+    return b.Get().texel[c];
+}
+float3 shadowSoftR(ShadowPtr b) {
+    if (b.Get().fit.z != 0u) return rvkPtr<ShadowGpu, 16>(b.Get().fit.xy).Get().softR.xyz;
+    return b.Get().softR.xyz;
+}
 
 #ifndef SHADOW_BLOCK_NO_DRAW
 ShadowPtr rvkShadowBlock() { return rvkPtr<ShadowBlock, 16>(pc.draw); }

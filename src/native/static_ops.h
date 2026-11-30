@@ -151,6 +151,8 @@ public:
     // false = nothing leaves its list (setting / prerequisites / a check frame / a cascade the view table has no slot for)
     void setOwnedShadows(bool on);
     bool ownedShadowsOn() const { return ownedShadows_ && !ownedShadowsTripped_; }
+    // S3 (shadows.md 10.4): will this frame's cascade views be drawn from the records (not a check / warm-up frame, owned shadows on)? Asked before the frame's first cascade view begins
+    bool cascadeViewsLeanNext() const;
     // `cell` = the view's index among the views of its kind in the frame (0-based; a point-light atlas cell, the terrain map)
     bool ownedShadowViewBegin(void* db, ViewKind kind, std::int32_t cascade, std::int32_t cell);
     // native.owned_shadow_views (frame-ownership.md 14.29, F3-4): the terrain shadow map and the point-light atlas's cells are owned like the cascades (op records keyed per

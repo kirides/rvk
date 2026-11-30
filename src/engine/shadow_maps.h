@@ -170,12 +170,15 @@ struct GpuFit {
     std::uint64_t counter = 0;        // the cascade update (RenderShadowMaps call) these belong to
     int count = 0;
     bool cut = false;                 // the update follows a camera cut: the GPU state restarts
+    bool use = false;                 // S3: the engine got the sphere box (the CPU fit did not run): the GPU fit's box replaces it where the pass can write the cascade's matrices
     int calm = 90;
     float pos[3]{}, axes[9]{}, tan[2]{};  // this update's camera
     float driftCm = 0.0f, driftRad = 0.0f;
     bool haveData = false;            // check: the reduction the CPU fit used
     SdsmFrame data;
 };
+// S3 (shadows.md 10.4): asked once per cascade update before its first cascade; true = skip the CPU fit, give the engine the sphere's box (render thread)
+void setGpuUseQuery(bool (*query)());
 // collect = gather the inputs (Full with the GPU fit on), check = also the CPU path's data; any thread
 void setGpuFit(bool collect, bool check);
 // the update of this frame, once (false = none since the last call / not collected); render thread

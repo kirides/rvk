@@ -13,7 +13,7 @@ struct SdsmFitPush {
     uint2 res;    // the result (read-write): header + 4 cascade results
     uint2 table;  // the CPU view table (read; 0 = none): the 8 cascade slots (4..7 meshes, 8..11 trees) are copied with c0..c3 replaced
     uint2 copy;   // the second view table (read-write): 8 blocks of 640 bytes
-    uint4 misc;   // x = 1: write the second view table
+    uint4 misc;   // x = 1: write the second view table; yz = the REAL view table (read-write pair; used when the job's flags ask for an in-place write, S3)
 };
 RVK_PUSH(SdsmFitPush, pc);
 
