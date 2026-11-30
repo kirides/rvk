@@ -31,7 +31,7 @@ struct SdsmGpu::Stats {
     std::uint64_t tableCpuPrev = 0, tableChecked = 0, tableColBad = 0, tableRestBad = 0, tableCpuBad = 0, tableCpuChecked = 0, tableCpuUnset = 0;
     double maxBox = 0.0, maxMargin = 0.0, maxExt = 0.0, maxView = 0.0, maxProj = 0.0, maxTex = 0.0, maxVp = 0.0, maxTableCpu = 0.0;
     // S3: cascades on the GPU fit / on the CPU's matrices (by reason), the mask's finalize
-    std::uint64_t useGpu = 0, useCpu[6]{}, useFrames = 0, finPasses = 0, finCascades = 0, finSkipped = 0;
+    std::uint64_t useGpu = 0, useCpu[6]{}, maskUnfinal = 0, useFrames = 0, finPasses = 0, finCascades = 0, finSkipped = 0;
     int detail = 0;  // detail lines logged so far (capped)
     struct Hist { std::uint64_t counter = 0; float vp[4][16]{}; bool ok[4]{}; } hist[8];  // the engine's view x projection of the last updates (is the CPU table one frame old?)
 };
@@ -211,6 +211,8 @@ bool SdsmGpu::ensureResources(rhi::Device& rdev) {
 void SdsmGpu::record(d3d9::PassContext& ctx) {
     if (ctx.mainView != 1 || !on_ || failed_) return;
     if (check_) poll();
+    if (maskFrame_.s.mask != 0 && !maskFrame_.finalized && maskFrame_.frame != 0 && maskFrame_.frame != dev_.stats().frames) ++stats_->maskUnfinal;  // (the mask never ran its finalize: the engine's own mask / a skipped frame)
+    if (maskFrame_.frame != dev_.stats().frames) maskFrame_.s.mask = 0;
     report();
     rhi::Device* rdev = dev_.rhi();
     sm::GpuFit fit;
@@ -293,8 +295,21 @@ void SdsmGpu::record(d3d9::PassContext& ctx) {
         const auto pf = dev_.parkedFrame();
         const int count = std::clamp(fit.count, 0, 4);
         const bool parkOk = pf.scopes != 0 && pf.pending == pf.scopes && static_cast<int>(pf.scopes) >= count && count <= 3;
+        // everything the mask's finalize needs is claimed NOW, before any cascade is overwritten in place: the pipeline, the result block, the finalize's parameter block in the
+        // frame ring, a perspective main camera. Missing anything = every cascade stays on the CPU matrices this frame (the mask then needs no finalize)
+        bool finOk = finPipeline_ != nullptr;
+        if (finOk && !maskBuf_) {
+            maskBuf_ = rdev->createBuffer({sizeof(sf::MaskGpu), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, rhi::Memory::Device, "shadows mask gpu block"});
+        }
+        finOk = finOk && maskBuf_ != nullptr && dev_.camera().valid;
+        maskFrame_.reserved = rhi::RingAlloc{};
+        if (finOk) {
+            maskFrame_.reserved = game.allocRing(sizeof(sf::FinalizeIn), 16);
+            finOk = maskFrame_.reserved.ptr != nullptr && !maskFrame_.reserved.ref.null();
+        }
         for (int c = 0; c < count; ++c) {
-            if (!fit.use) ++stats_->useCpu[0];                           // a check / warm-up frame, or the owned cascades are not on
+            if (fit.use && fit.c[c].valid && parkOk && pf.composed[c] == 0 && !finOk) ++stats_->useCpu[4];  // the mask's finalize could not be claimed
+            else if (!fit.use) ++stats_->useCpu[0];                           // a check / warm-up frame, or the owned cascades are not on
             else if (!fit.c[c].valid) ++stats_->useCpu[1];               // no sphere box for this cascade
             else if (!parkOk) ++stats_->useCpu[2];                       // the scopes were replayed already / do not match the cascades
             else if (pf.composed[c] != 0) ++stats_->useCpu[3];           // composed draws in the cascade's scope
@@ -358,6 +373,7 @@ void SdsmGpu::record(d3d9::PassContext& ctx) {
         if (ranSame) {
             cl.bufferBarrier(*vt.buffer(), rhi::BufferAccess::ShaderRead);  // (the replayed cascade scopes read the slots' c0..c3 through the frame's view pointer)
             maskFrame_.frame = dev_.stats().frames;
+            maskFrame_.finalized = false;
             maskFrame_.s = MaskState{};
             maskFrame_.s.mask = useMask;
             for (int c = 0; c < 4; ++c) std::memcpy(maskFrame_.s.engTex[c], fit.c[c].engTex, sizeof maskFrame_.s.engTex[c]);
@@ -593,14 +609,10 @@ bool SdsmGpu::finalizeMask(d3d9::Device& device, const rhi::RingAlloc& block, co
         ++stats_->finSkipped;  // (the use gate waits for it: not expected)
         return false;
     }
-    if (!maskBuf_) {
-        maskBuf_ = rdev->createBuffer({sizeof(sf::MaskGpu), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, rhi::Memory::Device, "shadows mask gpu block"});
-        if (!maskBuf_) return false;
-    }
-    rhi::GameDevice& game = device.game();
-    const rhi::RingAlloc pa = game.allocRing(sizeof(sf::FinalizeIn), 16);
+    if (!maskBuf_) return false;
+    const rhi::RingAlloc pa = maskFrame_.reserved;  // (claimed by the fit pass)
     if (pa.ptr == nullptr || pa.ref.null()) {
-        ++stats_->noRoom;
+        ++stats_->finSkipped;
         return false;
     }
     std::memcpy(pa.ptr, &in, sizeof in);
@@ -626,7 +638,11 @@ bool SdsmGpu::finalizeMask(d3d9::Device& device, const rhi::RingAlloc& block, co
         cl.bufferBarrier(*maskBuf_, rhi::BufferAccess::ShaderRead);
         ok = true;
     });
-    if (!ok) return false;
+    if (!ok) {
+        ++stats_->finSkipped;
+        return false;
+    }
+    maskFrame_.finalized = true;
     const auto rd = maskBuf_->shaderRef(0);
     fit[0] = rd[0];
     fit[1] = rd[1];
@@ -658,8 +674,8 @@ void SdsmGpu::report() {
     }
     if (use_) {
         spdlog::info("enh: shadows: sdsm gpu use (5 s): {} frames, cascades on the GPU fit {}, on the CPU's matrices {} (check / lean-off frame or no owned cascades {}, no sphere box {}, scopes replayed early / not matching {}, "
-                     "composed draws in the scope {}); mask finalize: {} passes ({} cascades), skipped {}",
-                     st.useFrames, st.useGpu, st.useCpu[0] + st.useCpu[1] + st.useCpu[2] + st.useCpu[3], st.useCpu[0], st.useCpu[1], st.useCpu[2], st.useCpu[3], st.finPasses, st.finCascades, st.finSkipped);
+                     "composed draws in the scope {}, finalize not claimable {}); mask finalize: {} passes ({} cascades), skipped {}, frames whose mask never finalized {} (must be 0)",
+                     st.useFrames, st.useGpu, st.useCpu[0] + st.useCpu[1] + st.useCpu[2] + st.useCpu[3] + st.useCpu[4], st.useCpu[0], st.useCpu[1], st.useCpu[2], st.useCpu[3], st.useCpu[4], st.finPasses, st.finCascades, st.finSkipped, st.maskUnfinal);
     }
     spdlog::info("enh: shadows: sdsm gpu (5 s): fits {} passes (no input {}, no reduction {}, no room {}, no cpu table {}){}{}", st.passes, st.noInput, st.noReduction, st.noRoom, st.noTable,
                  check_ ? "; read back: " : " (per-cascade fit counts need the check read-back)", sides);

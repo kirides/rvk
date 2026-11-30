@@ -99,6 +99,8 @@ private:
     struct MaskFrame {
         std::uint64_t frame = 0;
         MaskState s;
+        bool finalized = false;
+        rhi::RingAlloc reserved;  // the finalize's FinalizeIn block, claimed by the fit pass
     } maskFrame_;
     std::future<std::unique_ptr<rhi::Pipeline>> finBuild_;
     std::unique_ptr<rhi::Pipeline> finPipeline_;
