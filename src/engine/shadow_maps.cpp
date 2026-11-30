@@ -520,6 +520,19 @@ bool detourRender(void* self) {
     }
     // alternate frames: the maps and their matrices stay in the cascade object, the mask pass reads them as they are
     const int stride = g_everyFrame.load(std::memory_order_relaxed) ? 1 : g_stride.load(std::memory_order_relaxed);
+    struct Tally {
+        std::uint64_t calls = 0, skipped = 0;
+        std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+    };
+    static Tally tally;  // render thread only
+    ++tally.calls;
+    if (const auto now = std::chrono::steady_clock::now(); now - tally.last >= std::chrono::seconds(5)) {
+        // latency proof: 1.0 redraws per call = every cascade input is this frame's (stride 1)
+        spdlog::info("engine: shadow cascades (5 s): {} calls, {} redrawn ({:.2f} per call), {} skipped, stride {}", tally.calls, tally.calls - tally.skipped,
+                     static_cast<double>(tally.calls - tally.skipped) / static_cast<double>(tally.calls), tally.skipped, stride);
+        tally.calls = tally.skipped = 0;
+        tally.last = now;
+    }
     d3d9::Device* dev = stride > 1 && self != nullptr ? engine::scene::renderDevice() : nullptr;
     // the cascades are drawn before the main view of the frame: its camera is not read yet, the last frame's is
     const auto* cam = dev != nullptr && dev->camera().prevValid ? &dev->camera() : nullptr;
@@ -548,6 +561,7 @@ bool detourRender(void* self) {
         if (reasons[redraw ? 1 : 0].fetch_add(1) % 600 == 0) spdlog::info("engine: shadow cascades: {} updates, {} skipped so far", reasons[1].load(), reasons[0].load());
         if (!redraw) {
             ++th.skipped;
+            ++tally.skipped;
             dev->creditShadowDepthMaps(th.cascades);
             th.time = now;
             return true;

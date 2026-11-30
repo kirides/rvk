@@ -2397,14 +2397,16 @@ RendererSettings registerRendererSettings(Registry& reg) {
     });
     r.shadowStride = &reg.add({
         .key = "debug.shadow_stride",
-        .label = "Sun shadow maps redrawn every n-th frame",
+        .label = "Sun shadow maps redrawn every n-th frame (0 = auto)",
         .category = "Debug views",
         .tab = kTabDebug,
         .description = "The game redraws all sun cascades every frame. While the camera stands still (or barely moves) the maps "
-                       "are the same: every n-th frame (and at once when the camera moved or turned) is enough. 1 = every frame.",
+                       "are the same: every n-th frame (and at once when the camera moved or turned) is enough. 1 = every frame. "
+                       "0 = auto: every frame in Full (no cascade input is a frame old: moving characters, swaying trees), "
+                       "every 2nd frame in Wrapper (the engine's own behaviour stays faithful).",
         .type = Type::Int,
-        .defaultValue = 2,
-        .min = 1,
+        .defaultValue = 0,
+        .min = 0,
         .max = 4,
         .flags = Flag::Debug,
         .page = "Debug", .section = "Renderer internals",

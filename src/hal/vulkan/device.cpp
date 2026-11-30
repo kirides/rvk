@@ -987,8 +987,14 @@ bool HalDevice::create(const Options& options, const eCAPIDevice::eSAPIStartPara
         }
     }
     if (rs.shadowStride != nullptr) {
-        engine::shadowmaps::setUpdateStride(static_cast<int>(rs.shadowStride->asInt()));
-        reg.onChange(*rs.shadowStride, [](const settings::Setting& s) { engine::shadowmaps::setUpdateStride(static_cast<int>(s.asInt())); }, this);
+        // debug.shadow_stride: 0 = auto (Full: every frame, so no cascade input is a frame old; Wrapper: every 2nd frame like before), 1..4 forces a stride
+        auto applyStride = [this, stride = rs.shadowStride] {
+            const int want = static_cast<int>(stride->asInt());
+            engine::shadowmaps::setUpdateStride(want > 0 ? want : (renderMode() == RenderMode::Full ? 1 : 2));
+        };
+        applyStride();
+        reg.onChange(*rs.shadowStride, [applyStride](const settings::Setting&) { applyStride(); }, this);
+        if (rs.rendererMode != nullptr) reg.onChange(*rs.rendererMode, [applyStride](const settings::Setting&) { applyStride(); }, this);
     }
     engine::loadaccel::setReadCacheKiB(frozen::kReadCacheKiB);
     engine::loadaccel::setAbsorbMode(frozen::kAbsorbMode);

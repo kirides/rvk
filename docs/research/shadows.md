@@ -257,3 +257,17 @@ Built (`engine/shadow_maps.*`): a pre-hook of `UpdateCamera` (verified at instal
 **Gates**: rvk_tests 363 ok (`shadows_soft_params`, ABI block checks), `dxil-check embedded` 0 failures (190), `rvk_vktest --passes`, `rvk_rhitest --validation` (Vulkan + D3D12), `rvk_d3d9test --validation`, GPU-assisted validation game run clean. Settings: `shadows.soft`, `shadows.soft_size` (Advanced).
 
 **Also run**: Full + shadows + `native.picture_check` (jungle, shadow_inland_b): FAILED lines 21 with PCSS and 21 with PCF (the known jungle cycles, unchanged by pcss); D3D12 (wrapper, shadow_inland_b, 0.25): same picture, no errors; Vulkan GPU-assisted validation run clean.
+
+## 9. Cascades every frame in Full (latency item 1, 2026-11-30)
+
+`debug.shadow_stride` (the engine's cascade update throttle, performance.md 15) is now `0 = auto` by default: stride 1 in **Full**, 2 in **Wrapper** (the
+engine's own behaviour stays faithful); 1..4 forces a stride in either mode (A/B). The rule lives in `HalDevice` (device.cpp: `renderMode() == Full`, re-applied
+on `renderer.mode` changes, so `set renderer.mode full` at run time takes effect at once), the same pattern as `debug.ubershader`. At stride 1 the pre-hook's
+throttle path is not entered (the same code path `debug.rt_shadow_sync` already used: `Throttle` invalid, no `creditShadowDepthMaps`, sdsm's drift allowance 0),
+so no cascade input (moving characters, swaying trees, the RT scene's cascade-only casters) is a frame old. `debug.rt_shadow_sync` stays as the Wrapper-side
+force while RT shadows are on. Proof: rvk.log `engine: shadow cascades (5 s): N calls, R redrawn (x per call), S skipped, stride k` = 1.00 per call stride 1 in Full,
+0.50 per call stride 2 (forced / Wrapper). Jungle `jungle_back_270`, Full, `shadows.rt=near`: characters refitted from this frame's pose 355 / 356 (rt-shadows.md 7 reported
+~74 %); `BLAS refits from this frame's capture` 11612 vs previous frame's 59814 over the interval (the tree refits are the previous frame's by design: wind
+animation, not cascade capture); `rt: scene: cascade trees` 8.4-8.8 k captured per interval. Picture: before / after (forced 2 vs auto) differ by the same amount as two
+runs of the same setting (wind phase; mean abs 3.7 vs 3.8 on 0-255), `native.picture_check` reports NO DATA / UNRELIABLE (scene moves) in both arms. Perf (not gated, one outdoor
+spot, Full, RisenTest.exe, noisy between runs): frame p50 10.2 -> 8.1 ms in this pair (run-to-run noise dominates; the cascades are drawn twice as often, expect a small cost).
