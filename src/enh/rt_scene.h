@@ -329,6 +329,8 @@ private:
         return static_cast<Blas*>(in.user);
     }
     void dropBlas(std::uint64_t id, bool countEvicted);
+    std::uint64_t exclBase_ = 0;
+    std::uint32_t exclLogged_ = 0; // diagnostics: logged EXCL drops
     void learnExcluded(const d3d9::ReplaceQuery& q, bool water);  // water / alpha-blended meshes of the main view
     // the material of the draw `q` for the BLAS (0 = none / not eligible) and the draw's rank: 4 the main view's opaque
     // solid draw, 3 its alpha-over blended solid layers (the terrain), 2 its z pre-pass, 1 the cascades

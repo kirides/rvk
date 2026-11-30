@@ -15,6 +15,11 @@ local hour = tonumber(T.param("hour", "-1")) or -1   -- >= 0: the game clock is 
 local dps = tonumber(T.param("dps", "0")) or 0       -- > 0: a continuous turn instead of steps, with a picture burst (burst, interval)
 local burst = tonumber(T.param("burst", "80")) or 80
 local interval = tonumber(T.param("interval", "3")) or 3
+local real = T.param("real", "0") ~= "0"            -- 1: no camera.set: the hero turns, the game's follow camera is used
+local dwell = tonumber(T.param("dwell", "12")) or 12  -- real: seconds per yaw (the camera settles; > 10 s outlasts RtScene's 600 frame opaque memory)
+local zoomout = tonumber(T.param("zoomout", "3")) or 3   -- real: seconds of the ZoomOut action first (the camera backs into walls)
+local turn_s = tonumber(T.param("turn_s", "0.5")) or 0.5   -- real: seconds of TurnRight per step
+local hero_pose = T.param("hero_pose", "")           -- real: "x;y;z" the hero stands there (default: where the save has him)
 local show_hero = T.param("hero", "1") ~= "0"
 T.plan { "new game started", "savegame loaded", "done" }
 
@@ -58,10 +63,26 @@ T.run(function()
         T.wait_until(function() return risen.debug.screenshot_status(tag) ~= "pending" end, 120, "screenshot " .. tag)
         steps = 0
     end
+    local hx, hy, hz = pp.x, pp.y, pp.z
+    if hero_pose ~= "" then
+        hx, hy, hz = hero_pose:match("([%-%d%.]+);([%-%d%.]+);([%-%d%.]+)")
+        hx, hy, hz = tonumber(hx), tonumber(hy), tonumber(hz)
+    end
     for i = 0, steps - 1 do
         local yaw = (start + i * 360 / steps) % 360
-        local ok, why = risen.camera.set { target = { pp.x, pp.y + height, pp.z }, yaw = yaw, pitch = pitch, distance = distance, instant = true }
-        T.sleep_frames(settle)
+        local ok, why
+        if real then
+            -- the game's own follow camera: the hero turns on the spot (yaw), the camera swings behind him (and into a wall behind)
+            if i == 0 and zoomout > 0 then
+                risen.input.simulate("ZoomOut", true); wait_s(zoomout); risen.input.simulate("ZoomOut", false)
+            end
+            risen.input.simulate("TurnRight", true); wait_s(turn_s); risen.input.simulate("TurnRight", false)
+            wait_s(dwell)
+            ok, why = true, "real camera"
+        else
+            ok, why = risen.camera.set { target = { pp.x, pp.y + height, pp.z }, yaw = yaw, pitch = pitch, distance = distance, instant = true }
+            T.sleep_frames(settle)
+        end
         local tag = ("%s_%03d"):format(name, math.floor(yaw + 0.5))
         local sok, swhy = risen.debug.screenshot(tag, { burst = 1, interval = 1, wait_frames = 1 })
         risen.log.info(("rvk_leakcam: yaw %.0f camera %s %s shot %s %s"):format(yaw, tostring(ok), tostring(why), tostring(sok), tostring(swhy)))

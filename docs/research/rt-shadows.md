@@ -457,3 +457,13 @@ bad depth-derived normal: 1 px features, plank gaps, silhouettes) gets mask 1 an
 (2) the TLAS holds instances seen in the last 3 frames, so a roof / wall seen only by a skipped cascade update can be missing; (3) GPU-specific ray query
 behaviour (the player's GPU is unknown; two driver defects were already worked around, section 14). Needed: the player's GPU / driver, resolution,
 `upscale.mode`, game time + weather of the bad frame, or a capture of a bad frame.
+
+Follow-up (same day, coordinator lead: the camera-occlusion fade). Hypothesis: a wall / ceiling the camera backs into is drawn blended in the main view, so
+`RtScene::learnExcluded` drops it from the RT scene (a range with no opaque main draw in 600 frames; the cascades' draws of it are skipped too, `blendedKeys_`) while
+the cascades keep it, and the high sun (0.078, 0.863, -0.498, the player's log) reaches the interior. Tested with the game's own follow camera
+(`rvk_leakcam real=1`: ZoomOut + TurnRight steps, 8 s dwell each, 1600x900 and 2560x1440, hour 12): NOT confirmed. New `rt: scene: EXCL new blended range` /
+`EXCL drop BLAS` log lines (first 300 after the first 1500 frames) show the room's `Arch_Stone_Sandstone_05` / `Arch_Floor_01` ranges are excluded as blended layers
+with the opaque base drawn elsewhere (opaque main 0 frames ago), the only real drop was an ivy sheet; `rt.debug = depth` in these poses is green (no red = nothing missing),
+and every frame stays dark. Still open: the exact pose / history of the player's frame (they walked in from the sunlit outside; this scenario starts inside).
+Fixed: `shadows.debug = rt_term` showed a fully lit picture on frames where the RT pass skipped (no cascades: ~27 % of the player's frames, up to 60 % in the
+zoomed-out real-camera runs); it now shows the cascade term there (`shadow_mask.frag`, mode 4 with `rt.x == 0`).
