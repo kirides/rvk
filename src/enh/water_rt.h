@@ -20,6 +20,7 @@
 #include <unordered_map>
 
 #include "d3d9/device.h"
+#include "engine/scene_light.h"
 #include "rhi/rhi.h"
 #include "shader/abi.h"
 
@@ -82,7 +83,12 @@ public:
     int tier() const { return tier_; }
     // render thread, per replaced water draw of the main view
     void seeBody(std::uint64_t id, const Body& b, std::uint64_t frame);
-    void setLight(const Light& l) { light_ = l; }
+    // the water draw's light constants (after the pass: the fallback of the pass's own this-frame light, engine/scene_light.h) and the
+    // check of the pass's source against them
+    void setLight(const Light& l) {
+        light_ = l;
+        engine::scenelight::compare(lightUse_, l.sunColor, l.sunDir, l.fogColor, l.fogParams);
+    }
     // the reflection image for the water draws of this frame's first main view (0 = none: SSR); flags bit 0 = SSR fallback
     std::uint32_t imageSlot(std::uint64_t frame, std::uint32_t mainView) const {
         return frame == imageFrame_ && mainView == 1 ? imageSlot_ : 0u;
@@ -110,6 +116,7 @@ private:
     };
     std::unordered_map<std::uint64_t, Seen> bodies_;  // by vertex buffer id (the sea grid: its body's)
     Light light_;
+    engine::scenelight::Usage lightUse_;
     std::uint64_t imageFrame_ = ~0ull;
     std::uint32_t imageSlot_ = 0;
     std::uint64_t passes_ = 0, skipped_ = 0;

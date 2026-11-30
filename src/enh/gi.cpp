@@ -17,6 +17,7 @@
 #include "core/caps.h"
 #include "core/paths.h"
 #include "engine/hemisphere.h"
+#include "engine/scene_light.h"
 #include "engine/shadow_maps.h"
 #include "engine/symbols.h"
 #include "enh/gbuffer.h"
@@ -316,6 +317,7 @@ void Gi::observe(d3d9::Device& dev, const d3d9::ReplaceQuery& q) {
         float regs[3][4]{};
         for (int i = 0; i < 3; ++i) std::memcpy(regs[i], dev.psConstant(static_cast<std::uint32_t>(dir.reg + i)), 16);
         if (regs[0][0] + regs[0][1] + regs[0][2] > 1e-4f) {
+            engine::scenelight::compare(lightUse_, regs[0], regs[2], nullptr, nullptr);
             const std::uint64_t h = hashFloats(&regs[0][0], 12);
             auto it = std::find_if(sun_.begin(), sun_.end(), [&](const SunTally& t) { return t.hash == h; });
             if (it != sun_.end()) {
@@ -379,8 +381,23 @@ void Gi::pickLight() {
     } else if (ambientDraws_ > 0) {
         std::memset(sunColor_, 0, sizeof(sunColor_));
     }
-    // the sun's direction of this frame: the light's own, exact (the draws' c24 of the previous frame is the fallback; logged against it)
+    // the sun of this frame from the light's own AddToLightList (engine/scene_light.h: colour x intensity and direction, update phase): the draws'
+    // tally above is the fallback (no sun in any light set this frame: indoors, menu)
     sunFromLight_ = false;
+    {
+        float c24[4]{};
+        std::memcpy(c24, sunDir_, 16);
+        engine::scenelight::Usage before = lightUse_;
+        engine::scenelight::apply(lightUse_, sunColor_, c24, nullptr, nullptr);
+        if (lightUse_.sunThis != before.sunThis) {
+            const float len = std::sqrt(c24[0] * c24[0] + c24[1] * c24[1] + c24[2] * c24[2]);
+            if (len > 1e-4f) {
+                for (int i = 0; i < 3; ++i) sunDir_[i] = c24[i] / len;
+                sunFromLight_ = true;
+            }
+        }
+    }
+    if (!sunFromLight_)
     if (float trueSun[3]; engine::shadowmaps::trueSunVector(trueSun)) {
         const float len = std::sqrt(trueSun[0] * trueSun[0] + trueSun[1] * trueSun[1] + trueSun[2] * trueSun[2]);
         if (len > 1e-4f) {
@@ -967,6 +984,8 @@ void Gi::logStats(std::uint32_t probes) {
                  "updates ran at AfterOpaque: no z pre-pass); the hemisphere's light had changed since the update in {} frames, its hook ran after the update in {}; "
                  "sun direction from the light {} (dot with the draws' c24 of the last frame {:.4f}); screen probes this frame's update {} / stale {}",
                  consumedSame_, consumedStale_, updatedLate_, hemiChanged_, hemiCalledAfter_, sunFromLight_ ? "yes" : "no", sunDrawDot_, screenSame_, screenStale_);
+    spdlog::info("enh: gi: sun {}", engine::scenelight::describe(lightUse_));
+    lightUse_ = {};
     consumedSame_ = consumedStale_ = updatedLate_ = hemiChanged_ = hemiCalledAfter_ = screenSame_ = screenStale_ = 0;
     spdlog::info("enh: gi: {} updates ({} skipped), {} probes per frame ({} traced in the interval, {} new cells pending), GI draws {:.0f} / s; "
                  "light: sky L0 ({:.2f}, {:.2f}, {:.2f}) from {} of {} ambient draws, sun ({:.2f}, {:.2f}, {:.2f}), {} point lights; cascade 0 "

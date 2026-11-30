@@ -380,3 +380,7 @@ Earlier: 16 PASS + 1 WARN (beach_rain) in `20261022-003113`.
   sea state from the engine's weather) on the same grid; the sea floor field from the engine's static meshes (signed
   distance, depth, travel time to the shore, exposure) for the attenuation, shoaling, refraction-like turning, breaking and
   surf; the displacement cap near the camera at the water. Open there: ocean.md 10.
+
+## 11. RT reflections: this frame's light (lat/7, 2026-11-30)
+
+The `water.rt` pass (AfterRefractionCopy) runs before the water draws, so its sun colour / direction / fog (and the sky SH, indoor colour) were the previous water draw's constants. They now come from the engine's own light (rtgi.md 29.1: the `eCDirectionalLight_PS::AddToLightList` post-hook, the camera's `eCGfxFog`, the hemisphere hook) at the pass; the draw's `setLight` is the fallback (no sun in any light set this frame) and the check (rvk.log `enh: water.rt: light from this frame's update: sun N frames, fallback M; fog ...`: fog 100 % this frame, sun 95 %+, difference to the same frame's water draw constants 0.00000). Applies to Wrapper too (same values, one frame earlier than before; RT reflections are an enhancement). Bodies (planes / boxes) still persist from earlier draws (up to 120 frames): see rtgi.md 29.1.

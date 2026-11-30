@@ -18,6 +18,7 @@
 #include <memory>
 
 #include "d3d9/device.h"
+#include "engine/scene_light.h"
 #include "rhi/rhi.h"
 #include "shader/abi.h"
 
@@ -130,6 +131,8 @@ private:
     std::uint64_t lightFrame_ = ~0ull;
     float sunColor_[4]{}, sunDir_[4]{0.0f, 1.0f, 0.0f, 0.0f}, fogColor_[4]{}, fogParams_[4]{};
     bool haveFog_ = false;
+    engine::scenelight::Fog fogProbe_;
+    engine::scenelight::Usage lightUse_;
     // the rain: the weather's rain share is read about once a second, the wetness follows it (enh/rain_wetness.h)
     float wet_ = 0.0f, rainShare_ = 0.0f;
     double lastWeather_ = -1e9, lastWetTime_ = -1.0;

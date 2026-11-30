@@ -469,3 +469,6 @@ without `batchMaterial`; it now takes the sub-mesh's material as `learnEngineMat
   scene colour; else Lambert sun x shadow ray (origin + N x 4, TMin 2) + ambient, albedo de-lit like the raster, fog by
   distance; coverage fades over the last 15 % of the max distance, premultiplied for the upsample; no denoiser; on the
   hit: highlight compression + saturation tweak, radiance clamp, rain fog, sun glint blocked where geometry is reflected.
+
+### 3.3.x Light of the hit shading is this frame's (lat/7)
+The water pass and the material RT passes shade hits with the sun, fog and sky of the current frame: `engine/scene_light.*` + the hemisphere hook (rtgi.md 29.1, water.md 11), the lit draws' constants only as the fallback.

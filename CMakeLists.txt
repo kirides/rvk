@@ -331,6 +331,8 @@ add_library(rvk_core STATIC
     src/engine/image_effects.h
     src/engine/hemisphere.cpp
     src/engine/hemisphere.h
+    src/engine/scene_light.cpp
+    src/engine/scene_light.h
     src/engine/exit_guard.cpp
     src/engine/exit_guard.h
     src/engine/high_fps.cpp

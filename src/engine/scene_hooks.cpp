@@ -20,6 +20,7 @@
 #include "d3d9/device.h"
 #include "engine/lights.h"
 #include "engine/memread.h"
+#include "engine/scene_light.h"
 #include "engine/shadow_maps.h"
 #include "engine/symbols.h"
 #include "hal/vulkan/hal_vulkan.h"
@@ -197,6 +198,7 @@ void detourExecute(void* db, void* desc) {
     if (scope.d != nullptr && v == View::Main) {
         scope.d->beginMainView();
         readMainCamera(*scope.d, db);
+        engine::scenelight::beginMainView(scope.d->frameValue(), db);
         // the image effect's scene target is bound when its eCImageFilterScene calls Execute
         if (g_inSceneFilter > 0) {
             if (d3d9::Texture* t = textureOf(scope.d->renderTarget(0), *scope.d)) scope.d->tagImage(t, ImageRole::SceneHdr);
