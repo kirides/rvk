@@ -477,3 +477,25 @@ composed cascade draws (the owned tree runs of the main view are unchanged: they
 Cost (RisenTest.exe, `-Perf`, jungle poses 270 / 180, private copy, another process on the GPU: noisy): frame interval p50 5.6 - 5.9 -> 5.6 - 6.0 ms, CPU per frame
 5.1 - 5.9 -> 5.7 - 6.7 ms, GPU per frame 2.75 - 3.06 -> 2.77 - 3.25 ms (about +0.1 ms each), `rt.scene` CPU 0.65 -> 0.64 ms in the last window.
 Checks: `rvk_tests` 371 / 0 failures; first run with `-Validation` + GPU-assisted validation: no VUID, no error.
+
+## 16. Wind-animated trees: this frame's pose in the TLAS (Full, lat/8, 2026-11-30)
+
+**Before** [C]: the F4-5 wind compute ran at AfterOpaque from the main solid pass's sightings, so the next frame's TLAS refit used it (a frame old); `buildDynamic` also
+refitted each tree only every other frame (stagger by key): a tree pose was 1 - 2 frames old. Jungle `jungle_back_270`, Full, `shadows.rt=near`: tree BLAS refits from this
+frame's pose 506 / 11,378 vs the previous frame's 20,240 / 69,239 per 5 s, 10 k / 39 k refits skipped by the stagger.
+
+**Now** (`native.tree_wind=on`, i.e. Full only; `RVK_TREE_PRE=0` = the old behaviour for A/B) [C]:
+* The z pre-pass already shows the trees to the RT scene (`observes` accepts `DepthPrepass`; owned runs through `ownedTreeObserve`, `treeObserveNoop` no longer short-cuts them):
+  `RtScene::observeTreePre` looks the draw's BLAS (`blasByKey_`) and each instance (`registry_.find`) up and calls `observeTree` with the pre-pass flag = compute job only, no capture.
+  A tree the registry does not know yet is left to the solid pass (one frame late, once, on arrival).
+* The jobs are dispatched from `buildDynamic` (`recordTreeWind(cl)` right after `recordSkin`), before the refits; the solid pass's later sighting of a tree is "already taken". The
+  AfterOpaque pass remains for jobs the solid pass adds.
+* The stagger is off while the pre-pass path is active: every animated tree is refitted every frame (the periodic full rebuild, `updates < 30`, stays staggered).
+* Found: the z pre-pass tags carry `opDesc` = 4915201 (0x4B0001) for fronds; `treeLayout` masks the low 16 bits (before: 45 % of the pre-pass draws were refused as "leaves without BLENDWEIGHT2").
+* Wind constants c14..c29 of the pre-pass equal the solid pass's draws (counter `wind constants ... equal / differing`: 16,8xx / 0 per 5 s). Cascade-view trees keep the capture.
+* Counters: `rt: scene: tree BLAS refits (interval, trees only)` (this frame's / previous frame's pose, by compute, stagger skips) and `rt: tree wind pre-pass (5 s)`.
+
+**Result** [C]: tree refits from this frame's pose 99.6 % (75,336 vs 272 per 5 s, late-run window; gi run 99.9 %), 0 stagger skips, captures requested 0. Picture: before / after at the jungle
+spot look the same (wind phase differs between runs; `rvk-work\scratch\lat8\cmp.png`). GPU-assisted validation Full run: 0 VUID / [error]. GI on: fine.
+Perf (RisenTest.exe -Perf, one ~35 s window each, noisy, not gated): rt.scene CPU 0.49 -> 0.65 ms, engine+HAL 9.5 -> 10.3 ms, GPU 7.26 -> 7.18 ms, interval p50 8.9 -> 9.7 ms.
+Open: `rvk_tests.exe` vanished after linking on this machine (not run); `shadows.debug=rt_term` not examined.
