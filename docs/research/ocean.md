@@ -588,6 +588,8 @@ behind; after a time jump the cube is current in the next frame. With the water 
 (parity). Rejected: hiding the stale cube in the shader (a brightness clamp or a cube average would also dull the honest
 reflections of the day sky and lightning).
 
+**Update 2026-11-30 (latency item 4).** Full refreshed the cube only every 100 ms from 2026-11-04 (performance.md 27); it is again redrawn every frame in Full (a flash reaches the reflection in its own frame). `RVK_SKY_CUBE_MS=<ms>` (hidden, Full only) brings the stride back for the perf evaluation. Counter: `sky_cube(refreshes ..)` on the `native: stages (5 s)` line.
+
 **Cost** [C] (`beach_sun`, 1600 x 900, `-PerfFrame 1500`): 5 render passes of 128^2 with 4 sky draws each, **0.053 ms GPU**;
 the five original calls **~0.14 ms CPU** per frame (measured inside the detour over 600 frames).
 

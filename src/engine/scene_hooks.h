@@ -113,5 +113,10 @@ void subMeshWater(const void* material, const void* meshResource, d3d9::draws::W
 // ms between two refreshes of the sky cube while it is kept current (Device::skyCubeEveryFrame; 0 = every frame)
 void setSkyCubeIntervalMs(int ms);
 void setSkyCubeFullMode(bool full);  // the interval applies in Full only
+// cumulative whole-cube refreshes (5 faces each) and calls answered from the previous cube (only with RVK_SKY_CUBE_MS > 0 in Full)
+struct SkyCubeStats {
+    std::uint64_t refreshed = 0, skipped = 0;
+};
+SkyCubeStats skyCubeStats();
 
 }  // namespace rvk::engine::scene
