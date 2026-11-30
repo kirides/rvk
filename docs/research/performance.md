@@ -362,7 +362,7 @@ Changes:
   pipeline, dynamic state and descriptor sets are undefined: `rec_.reset()` + rebinding the bindless set after
   `vkCmdEndRendering` (24 VUIDs "state was invalidated by vkCmdExecuteCommands" before the fix; clean with `-Validation
   -SyncValidation` after).
-* **CacheEntities stride** (`debug.prefetch_stride`, 1..8, default 4; hook in `engine/lod.cpp`):
+* **CacheEntities stride** (`debug.prefetch_stride`, 0..8, default 0 = auto: **1 in Full (latency item 3, 2026-11-30: no entity appears / vanishes up to 3 frames late, also in the first frames after a load), 4 in Wrapper**, resolved in `hal/vulkan/device.cpp` with `renderMode()` and re-applied on `renderer.mode` changes like `debug.shadow_stride`; nothing else keys on the walk: LOD / view-range hooks are per-call, `setScales` forces a walk; rvk.log `engine: cache-in walk (5 s): N calls, M walked` = 1.00 per call at stride 1; the stride is our optimisation, the engine walks every frame; hook in `engine/lod.cpp`):
   `eCPrefetchAdmin::CacheEntities(bCVector const&, unsigned char slot, bool walkRange, bool walkCache)` 0x6969c0 (exported; this =
   scene admin + 0xe8; called by `eCApplication::OnPreRender` every frame with the camera position, slot 0, true, bVar3) has no
   camera-moved early-out. Its two bools gate the two tree walks (FUN 0x217570: slot 0 = prefetch range walk, slot + 1 = cache-in

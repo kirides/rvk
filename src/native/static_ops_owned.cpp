@@ -1549,8 +1549,8 @@ void StaticOps::ownedShadowReport() {
         // was cleared whole) and held the draw record table's 16,384 slots (live 11,000 -> 16,384 within a minute of the route, then every later op was composed for want of a slot: FULL
         // refusals 650,000 per 5 s in dense places). RVK_REC_AGE=<frames> (default 1200; 0 = the main view's records never age: the former behaviour)
         static const std::uint64_t mainAge = [] {
-            const char* v = std::getenv("RVK_REC_AGE");
-            return v != nullptr ? static_cast<std::uint64_t>(std::strtoull(v, nullptr, 10)) : std::uint64_t{1200};
+            char v[24];  // (the Win32 environment, not the CRT's getenv copy)
+            return GetEnvironmentVariableA("RVK_REC_AGE", v, sizeof(v)) != 0 ? static_cast<std::uint64_t>(std::strtoull(v, nullptr, 10)) : std::uint64_t{1200};
         }();
         const std::uint64_t now = dev_.stats().frames;
         std::uint64_t swept = 0, sweptMain = 0;
