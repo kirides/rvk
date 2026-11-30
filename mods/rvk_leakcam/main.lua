@@ -20,6 +20,8 @@ local dwell = tonumber(T.param("dwell", "12")) or 12  -- real: seconds per yaw (
 local zoomout = tonumber(T.param("zoomout", "3")) or 3   -- real: seconds of the ZoomOut action first (the camera backs into walls)
 local turn_s = tonumber(T.param("turn_s", "0.5")) or 0.5   -- real: seconds of TurnRight per step
 local hero_pose = T.param("hero_pose", "")           -- real: "x;y;z" the hero stands there (default: where the save has him)
+local still_times = T.param("still", "")            -- "0.5,2,5,10": no setup at all after the load, a picture at each of these seconds
+local still = still_times ~= ""
 local show_hero = T.param("hero", "1") ~= "0"
 T.plan { "new game started", "savegame loaded", "done" }
 
@@ -37,6 +39,22 @@ T.run(function()
     risen.world.quick_load()
     local m = T.wait_event("world.ready", 300, function(x) return x == "load" end)
     T.eq("savegame loaded", m, "load")
+    if still then
+        -- the player's view: nothing touched after the load, pictures at fixed times after world.ready (still=<seconds, comma separated>)
+        local t0 = T.elapsed()
+        for s in still_times:gmatch("[^,]+") do
+            local at = tonumber(s)
+            T.wait_until(function() return T.elapsed() - t0 >= at end, at + 30, "still " .. s)
+            local tag = ("%s_t%03d"):format(name, math.floor(at * 10))
+            risen.debug.screenshot(tag, { burst = 1, interval = 1, wait_frames = 1 })
+            T.wait_until(function() return risen.debug.screenshot_status(tag) ~= "pending" end, 120, "screenshot " .. tag)
+            local c = risen.camera.get()
+            if c then risen.log.info(("rvk_leakcam: %s camera (%.0f %.0f %.0f) dir (%.2f %.2f %.2f)"):format(tag, c.x, c.y, c.z, c.dx or 0, c.dy or 0, c.dz or 0)) end
+        end
+        T.expect("done", true, "")
+        T.finish("rvk_leakcam")
+        return
+    end
     wait_s(8)
     pcall(risen.debug.console, "god")
     risen.hud.set_visible(false)
