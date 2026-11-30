@@ -524,3 +524,14 @@ with the opaque base drawn elsewhere (opaque main 0 frames ago), the only real d
 and every frame stays dark. Still open: the exact pose / history of the player's frame (they walked in from the sunlit outside; this scenario starts inside).
 Fixed: `shadows.debug = rt_term` showed a fully lit picture on frames where the RT pass skipped (no cascades: ~27 % of the player's frames, up to 60 % in the
 zoomed-out real-camera runs); it now shows the cascade term there (`shadow_mask.frag`, mode 4 with `rt.x == 0`).
+
+Resolution (same day, reproduced with the user's exact environment) [C]: the earlier runs differed in setup, not camera: the user's `ConfigUser.xml` (2560x1440, ViewDistance 3,
+shadows High, DoF), their `settings.toml` verbatim with `-KeepSettings`, the updated save as QuickSave, pictures right after the load without touching anything
+(`rvk_leakcam still=0.5,2,5,10`, `scripts` scratch `run2.ps1`). With RT shadows on, the hero's shoulders / shirt, the shield rim, plank edges and a 1 px line along a
+crease of the foreground stair block are lit; with `shadows.rt = off` and with the fix they are dark. Root cause (candidate 1, confirmed by A/B through
+`RVK_SHADER_DIR`): `rt_shadow_trace` counted every sample with `dot(dir, N) < 0.02` lit (the comb fix, section 5), so every surface facing away from the sun (here
+everything under a roof with a high sun) and every pixel with a depth-derived normal that is wrong (creases, seams, silhouettes) got mask 1 and left the darkening to
+the material's N.L, whose interpolated / bump normals face the sun at bevels and creases. The cascade path gives 0 there. Fix: such a sample is lit only at the
+terminator (`dot(L, N) > -0.1`), a surface turned further away is self-shadowed (0). Checked: the comb scenario terminators are unchanged by construction (band kept);
+outdoor spots beach_sun / shadow_inland_b / jungle_back_270 before / after differ about as much as two runs of the old build (wind); GPU-AV run clean; rvk_tests 371 / 0;
+`dxil-check embedded` 191 / 191. Earlier notes above (camera occlusion fade, EXCL log lines) stay as diagnostics: that hypothesis was wrong.

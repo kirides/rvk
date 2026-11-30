@@ -50,8 +50,11 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             // a sample below the surface's tangent plane is no light path at all (the material's N.L already darkens the
             // terminator): counting it lit keeps the surface from shadowing itself at grazing sun, where the random samples
             // that dip into it made an interleaved-gradient-noise comb along every terminator
+            // ... but only at the terminator (the sun within ~6 degrees of the tangent plane): a surface facing away from the sun
+            // is self-shadowed, not lit. Counting it lit left the darkening to the material's N.L with its interpolated / bump
+            // normals, so creases, bevels and silhouette pixels (and the hero's top) took the full sun indoors (rt-shadows.md 15)
             if (dot(dir, N) < 0.02) {
-                sum += 1.0;
+                sum += dot(L, N) > -0.1 ? 1.0 : 0.0;
                 continue;
             }
             // the ray cone is zero: the sun disc is sampled by the ray direction (the penumbra), so adding its angle (and the
