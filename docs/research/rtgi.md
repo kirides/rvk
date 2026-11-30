@@ -912,3 +912,24 @@ Verification of gpu-scene.md 9.10 in an own test copy (`B:\DevDrive\rvk-work\cop
 * **Physical style A/B** (both backends, started with each style; original vs physical): luma pub -10.6 % (D3D12 -8.6 %), harbour_night -4.4 % (-4.8), monastery -0.9 % (-2.0); saturation pub 0.555 -> 0.512, monastery 0.703 -> 0.676, harbour 0.309 -> 0.316; mean |d| pub 4.3 / monastery 8.7 / harbour 3.0. Look: the warm floor pool around the table candle largely disappears (steeper far falloff), the pub reads darker, the monastery banners / stone slightly less saturated. Vulkan and D3D12 agree within 1 - 2 %. It is not "identical vividness": physical is an opt-in look change. Run-time switch (`set lighting.style physical` in an original-started session): the picture equals the physical-from-start picture (luma 40.8 vs 39.5, mean |d| 2.1 vs original 3.8).
 * **Torch**: standing at the harbour torch wall (8 frames x 3 apart): stable, flame flicker only; no popping seen. Spells (rvk_spells at 100 - 150 frame spacing): fireball / frost orbs and the impact are drawn, lamp shadows on, no artefact seen; spacing too wide to judge latency.
 * Gates: `rvk_tests` 229 / 0, `rvk_rhitest` PASS, `dxil-check embedded` 61 / 61, `rvk_shadertool corpus corpus --cluster` 2483 shaders, `dxil-check corpus corpus --cluster` 2483 shaders OK, `rvk_d3d9test` PASS both backends, testdemo 7 / 7 on Vulkan and D3D12 (`-Validation`, `RVK_NO_GBV=1`).
+
+## 29. The DDGI update runs this frame, before the solid pass (2026-11-30, latency item 9)
+
+[C] The probe trace + blend (`gi` pass) moved from AfterOpaque to **AfterDepthPrepass** (order 8, after `rt.scene` -100 = this frame's TLAS, characters
+and tree wind of rt-shadows.md 16; before `gi.screen` 10, which therefore traces with this frame's light and volume header, no longer `lastHeader_` of the
+previous frame). `Device::setGiHeader` invalidates the FrameBlock, so the frame's solid draws read this frame's volume. A second registration at
+AfterOpaque is the fallback for frames without a z pre-pass (one update per memory epoch, `updatedEpoch_`). The RT scene already builds at
+AfterDepthPrepass for every holder (GI only included); the AfterOpaque consumers (water RT, material RT, lamp shadows) are unchanged. The multi-bounce
+recurrence (probes read the previous blend's SH at the hit) and the hysteresis (0.98 / 0.95) are unchanged. The probe buffers' end barrier is still the
+update's own; nothing earlier in the frame reads them any more than before (the old solid pass read them after the previous frame's update).
+
+Light inputs at the new point (RE: both `AddToLightList` virtuals run once per frame from `eCLightSet::UpdateIllumination`, update phase, before DoRender):
+* sky SH + indoor: the hemisphere post-hook = this frame's. Proven: `hemisphere's light had changed since the update in 0 frames`.
+* sun direction: `-engine::shadowmaps::trueSunVector` (the light's own, exact; as the RT shadows); dot with the draws' c24 of the last frame 1.0000.
+* world lights: `engine::lights::collect` (registry, this frame).
+* **still last frame's**: the sun *colour* (tallied from the solid draws' c22; the light object's `AddToLightList` 0x591d90 writes list +0x04, a hook like the
+  hemisphere's would make it this frame's: colour moves with the time of day only) and the drawn objects' point lights that are no registry light
+  (fallback list, `lights_`).
+
+Proof counters (`enh: gi: update order` every 5 s): the first solid draw of a frame finds the volume updated this frame (`consumedSame_` vs stale),
+`gi.screen` same-frame count, and `RVK_GI_LATE=1` restores the old order for A/B. GPU-validated Full run: 0 VUID, 244-323 of 244-323 frames same-frame.

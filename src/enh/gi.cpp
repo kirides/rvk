@@ -17,6 +17,7 @@
 #include "core/caps.h"
 #include "core/paths.h"
 #include "engine/hemisphere.h"
+#include "engine/shadow_maps.h"
 #include "engine/symbols.h"
 #include "enh/gbuffer.h"
 #include "enh/material_variant.h"
@@ -201,9 +202,12 @@ void Gi::enable() {
     startBuilds();
     scene_->acquire(this);
     dev_.addDrawObserver(this);
-    // after the RT scene's pass (order -100): its TLAS of this frame
-    passId_ = dev_.addPass(d3d9::inject::Point::AfterOpaque, "gi", [this](d3d9::PassContext& ctx) { record(ctx); }, this, 10);
-    // the screen probes right after the z pre-pass (after the RT scene's build there): the solid pass reads them this frame
+    // the probe update at the z pre-pass, after the RT scene's build there (order -100: this frame's TLAS, characters, trees) and before
+    // the screen probes: the solid pass shades with this frame's volume (rtgi.md 29). Frames without a z pre-pass update at AfterOpaque
+    // (the guard in record() keeps one update per frame)
+    passId_ = dev_.addPass(d3d9::inject::Point::AfterDepthPrepass, "gi", [this](d3d9::PassContext& ctx) { record(ctx); }, this, 8);
+    dev_.addPass(d3d9::inject::Point::AfterOpaque, "gi", [this](d3d9::PassContext& ctx) { record(ctx); }, this, 10);
+    // the screen probes right after the update: the solid pass reads them this frame
     dev_.addPass(d3d9::inject::Point::AfterDepthPrepass, "gi.screen", [this](d3d9::PassContext& ctx) { recordScreen(ctx); }, this, 10);
     for (Cascade& c : cascades_) {
         c.valid = false;
@@ -257,6 +261,25 @@ void Gi::observe(d3d9::Device& dev, const d3d9::ReplaceQuery& q) {
     const std::uint64_t frame = dev.game().memoryEpoch();  // (the frame's identity: a mid-frame flush moves the value, not the epoch; 14.40)
     if (tallyFrame_ != frame) {
         tallyFrame_ = frame;
+        // the frame's first solid draw: was the volume it samples updated this frame (the update ran at the z pre-pass), and was the light the
+        // update used (the engine's hemisphere) still the engine's value now? (rtgi.md 29)
+        if (updatedEpoch_ == frame) {
+            ++consumedSame_;
+            if (updatedAtPoint_ != d3d9::inject::Point::AfterDepthPrepass) ++updatedLate_;
+        } else {
+            ++consumedStale_;
+        }
+        if (trueSky_) {
+            engine::hemisphere::Light h;
+            if (engine::hemisphere::latest(h)) {
+                bool differs = false;
+                for (int i = 0; i < 7 && !differs; ++i) {
+                    for (int c = 0; c < 4; ++c) differs = differs || std::abs(h.regs[i][c] - sky_[i][c]) > 1e-5f;
+                }
+                if (differs) ++hemiChanged_;
+                if (h.calls != hemiCallsAtUpdate_) ++hemiCalledAfter_;
+            }
+        }
         ambient_.clear();
         sun_.clear();
         lights_.clear();
@@ -329,8 +352,8 @@ void Gi::observe(d3d9::Device& dev, const d3d9::ReplaceQuery& q) {
 
 // the light of the frame from the tallies: the most frequent ambient set (the outdoor one when it covers a good share of
 // the draws; indoors the previous outdoor sky stays), the most frequent sun, the point lights nearest the camera
+// (it runs at the z pre-pass, before this frame's solid draws: the tallies are the previous frame's, the engine's own sources are this frame's)
 void Gi::pickLight() {
-    if (tallyFrame_ != dev_.game().memoryEpoch()) return;
     const auto best = std::max_element(ambient_.begin(), ambient_.end(), [](const auto& a, const auto& b) { return a.count < b.count; });
     if (best != ambient_.end() && (!haveSky_ || best->count * 10 >= ambientDraws_ * 3)) {
         std::memcpy(drawSky_, best->regs[1], sizeof(drawSky_));
@@ -355,6 +378,16 @@ void Gi::pickLight() {
         std::memcpy(sunDir_, sun->regs[2], 16);
     } else if (ambientDraws_ > 0) {
         std::memset(sunColor_, 0, sizeof(sunColor_));
+    }
+    // the sun's direction of this frame: the light's own, exact (the draws' c24 of the previous frame is the fallback; logged against it)
+    sunFromLight_ = false;
+    if (float trueSun[3]; engine::shadowmaps::trueSunVector(trueSun)) {
+        const float len = std::sqrt(trueSun[0] * trueSun[0] + trueSun[1] * trueSun[1] + trueSun[2] * trueSun[2]);
+        if (len > 1e-4f) {
+            sunDrawDot_ = sunDir_[0] * -trueSun[0] / len + sunDir_[1] * -trueSun[1] / len + sunDir_[2] * -trueSun[2] / len;
+            for (int i = 0; i < 3; ++i) sunDir_[i] = -trueSun[i] / len;
+            sunFromLight_ = true;
+        }
     }
     frameLights_ = lights_;
     const auto& cam = dev_.camera().valid ? dev_.camera() : dev_.lastCamera();
@@ -549,6 +582,14 @@ void Gi::destroyResources() {
 
 void Gi::record(d3d9::PassContext& ctx) {
     if (ctx.mainView != 1 || !on_) return;
+    // diagnostics (-Environment 'RVK_GI_LATE=1'): the old order, the update after the solid pass (the A/B of rtgi.md 29)
+    static const bool late = [] {
+        char buf[8] = {};
+        return GetEnvironmentVariableA("RVK_GI_LATE", buf, sizeof(buf)) > 0 && buf[0] != '0';
+    }();
+    if (late && ctx.point == d3d9::inject::Point::AfterDepthPrepass) return;
+    const std::uint64_t epoch = dev_.game().memoryEpoch();
+    if (updatedEpoch_ == epoch) return;  // updated at the z pre-pass already
     const auto& cam = dev_.camera();
     if (!cam.valid || !pipelinesReady()) {
         ++skipped_;
@@ -560,6 +601,12 @@ void Gi::record(d3d9::PassContext& ctx) {
     if (!haveSky_) {
         ++skipped_;
         return;
+    }
+    updatedEpoch_ = epoch;
+    updatedAtPoint_ = ctx.point;
+    {
+        engine::hemisphere::Light h;
+        hemiCallsAtUpdate_ = engine::hemisphere::latest(h) ? h.calls : 0;
     }
     const float camera[3] = {cam.position[0], cam.position[1], cam.position[2]};
     updateCascades(camera);
@@ -769,7 +816,9 @@ void Gi::recordScreen(d3d9::PassContext& ctx) {
         ++screenSkipped_;
         return;
     }
-    // the last update's light and volume header (a copy in this frame's ring)
+    if (updatedEpoch_ == dev_.game().memoryEpoch()) ++screenSame_;
+    else ++screenStale_;
+    // the update's light and volume header (a copy in this frame's ring; this frame's: the update ran just before)
     std::memcpy(ha.ptr, &lastHeader_, sizeof(lastHeader_));
     GiPassParams p = lastParams_;
     split(ha.ref, &p.volume[0]);
@@ -914,6 +963,11 @@ void Gi::logStats(std::uint32_t probes) {
     giDrawsBase_ = draws;
     std::size_t pending = 0;
     for (const Cascade& c : cascades_) pending += c.priority.size();
+    spdlog::info("enh: gi: update order (rtgi.md 29): first solid draws of {} frames found the volume updated this frame, {} found last frame's ({} of the "
+                 "updates ran at AfterOpaque: no z pre-pass); the hemisphere's light had changed since the update in {} frames, its hook ran after the update in {}; "
+                 "sun direction from the light {} (dot with the draws' c24 of the last frame {:.4f}); screen probes this frame's update {} / stale {}",
+                 consumedSame_, consumedStale_, updatedLate_, hemiChanged_, hemiCalledAfter_, sunFromLight_ ? "yes" : "no", sunDrawDot_, screenSame_, screenStale_);
+    consumedSame_ = consumedStale_ = updatedLate_ = hemiChanged_ = hemiCalledAfter_ = screenSame_ = screenStale_ = 0;
     spdlog::info("enh: gi: {} updates ({} skipped), {} probes per frame ({} traced in the interval, {} new cells pending), GI draws {:.0f} / s; "
                  "light: sky L0 ({:.2f}, {:.2f}, {:.2f}) from {} of {} ambient draws, sun ({:.2f}, {:.2f}, {:.2f}), {} point lights; cascade 0 "
                  "origin ({}, {}, {}); sky source {}",
