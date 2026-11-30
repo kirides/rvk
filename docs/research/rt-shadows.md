@@ -422,7 +422,6 @@ for the denoiser to remove, and its reprojection would only add history and ghos
 GI is probe-based (rtgi.md 20) and not a denoiser case. Revisit if the RT shadows ever trace below one ray per pixel (then a purpose-built or SVGF-style filter, not FFX's).
 
 ## 14. Opaque-first shadow rays measured: not adopted (2026-11-11)
-
 `rvkRtVisibilityOpaqueFirst` (rt-reflections.md 3.3.1: the opaque instances first, any hit ends the ray; then the cut-outs only) instead of the one query
 in `rt_shadow_trace.comp`. Switch: `rt.reflection_tweaks` bit 128 (run time; `RtShadows::Settings::opaqueFirst` -> `RtShadowParams.mode.w`), default
 one query.
@@ -499,3 +498,29 @@ frame's pose 506 / 11,378 vs the previous frame's 20,240 / 69,239 per 5 s, 10 k 
 spot look the same (wind phase differs between runs; `rvk-work\scratch\lat8\cmp.png`). GPU-assisted validation Full run: 0 VUID / [error]. GI on: fine.
 Perf (RisenTest.exe -Perf, one ~35 s window each, noisy, not gated): rt.scene CPU 0.49 -> 0.65 ms, engine+HAL 9.5 -> 10.3 ms, GPU 7.26 -> 7.18 ms, interval p50 8.9 -> 9.7 ms.
 Open: `rvk_tests.exe` vanished after linking on this machine (not run); `shadows.debug=rt_term` not examined.
+
+## 17. Player report: bright flat edge lines indoors with RT shadows (2026-11-30, NOT reproduced)
+
+Report (Wrapper, `shadows.rt = near`, quality low, fit engine, 1024 maps): in a dark storeroom, looking toward the door to the sunlit outside,
+corners / plank edges / barrels / the hero's shirt and shield rim turn bright as in direct sun; another direction is dark.
+Scenario `mods/rvk_leakcam` (QuickSave = the player's Risen_Save_0012, orbit camera around the hero, `hour=` pins the clock, `dps=` a continuous turn
+with a picture burst; `run.ps1 -QuickSave ... -Mods rvk_leakcam -Scenario rvk_leakcam -Param steps=12,hour=12`).
+Tried [C]: the player's settings on the shipped defaults; hours 6.5 / 7.5 / 8 / 10 / 12 / 14 / 16 / 17 / 18.5; 12 yaw steps and a 90 deg/s turn burst;
+`upscale.mode = quality` (FSR, jitter); a GPU-AV validated first run (no messages). No frame showed bright edges: the room stays dark, sun patches only by the door.
+`shadows.debug = rt_term` / `cascade_term` agree indoors. In views where the engine renders no cascades (`shadowDepthMaps() == 0`, about a third of
+the yaws here) the RT pass skips and `rt_term` shows 1 everywhere (debug mode 4 is `lerp(1, rtVis, 0)`): the debug view, not a leak.
+Code candidates (unverified, no repro): (1) `rt_shadow_trace` counts `dot(dir, N) < 0.02` as lit, so every surface facing away from the sun (and pixels with a
+bad depth-derived normal: 1 px features, plank gaps, silhouettes) gets mask 1 and relies on the material's N.L, where the cascade path gives 0;
+(2) the TLAS holds instances seen in the last 3 frames, so a roof / wall seen only by a skipped cascade update can be missing; (3) GPU-specific ray query
+behaviour (the player's GPU is unknown; two driver defects were already worked around, section 14). Needed: the player's GPU / driver, resolution,
+`upscale.mode`, game time + weather of the bad frame, or a capture of a bad frame.
+
+Follow-up (same day, coordinator lead: the camera-occlusion fade). Hypothesis: a wall / ceiling the camera backs into is drawn blended in the main view, so
+`RtScene::learnExcluded` drops it from the RT scene (a range with no opaque main draw in 600 frames; the cascades' draws of it are skipped too, `blendedKeys_`) while
+the cascades keep it, and the high sun (0.078, 0.863, -0.498, the player's log) reaches the interior. Tested with the game's own follow camera
+(`rvk_leakcam real=1`: ZoomOut + TurnRight steps, 8 s dwell each, 1600x900 and 2560x1440, hour 12): NOT confirmed. New `rt: scene: EXCL new blended range` /
+`EXCL drop BLAS` log lines (first 300 after the first 1500 frames) show the room's `Arch_Stone_Sandstone_05` / `Arch_Floor_01` ranges are excluded as blended layers
+with the opaque base drawn elsewhere (opaque main 0 frames ago), the only real drop was an ivy sheet; `rt.debug = depth` in these poses is green (no red = nothing missing),
+and every frame stays dark. Still open: the exact pose / history of the player's frame (they walked in from the sunlit outside; this scenario starts inside).
+Fixed: `shadows.debug = rt_term` showed a fully lit picture on frames where the RT pass skipped (no cascades: ~27 % of the player's frames, up to 60 % in the
+zoomed-out real-camera runs); it now shows the cascade term there (`shadow_mask.frag`, mode 4 with `rt.x == 0`).

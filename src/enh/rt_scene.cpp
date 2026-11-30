@@ -2400,10 +2400,25 @@ void RtScene::learnExcluded(const d3d9::ReplaceQuery& q, bool water) {
     // blended: excluded unless the main view also draws the range opaque (multi-pass materials: an opaque base pass plus
     // blended layers on the same geometry, the terrain's; objects fading in)
     const std::uint64_t frame = dev_.frameValue();
-    blendedKeys_[key] = frame;
+    if (exclBase_ == 0) exclBase_ = frame;
+    if (blendedKeys_.insert_or_assign(key, frame).second && exclLogged_ < 300 && frame > exclBase_ + 1500) {
+        ++exclLogged_;
+        const auto bit = blasByKey_.find(key);
+        spdlog::info("rt: scene: EXCL new blended range ({} {}, BLAS {}, frame {}): material '{}'", d3d9::scene::name(q.phase.pass), q.instanced ? "instanced" : "plain",
+                     bit != blasByKey_.end() && bit->second != nullptr ? std::to_string(bit->second->id) + " opaque main " + std::to_string(frame - bit->second->opaqueMainFrame) + " frames ago" : std::string("none"),
+                     frame, q.tag != nullptr && q.tag->material != nullptr ? engine::materials::resourceName(q.tag->material) : "?");
+    }
     if (const auto it = blasByKey_.find(key); it != blasByKey_.end()) {
         const Blas* b = it->second;
-        if (b != nullptr && b->opaqueMainFrame + kOpaqueRecent < frame) dropBlas(b->id, false);
+        if (b != nullptr && b->opaqueMainFrame + kOpaqueRecent < frame) {
+            if (exclLogged_ < 300) {
+                ++exclLogged_;
+                spdlog::info("rt: scene: EXCL drop BLAS #{} (blended in the main view {} {}, last opaque main {} frames ago): material '{}'", b->id,
+                             d3d9::scene::name(q.phase.pass), q.instanced ? "instanced" : "plain", frame - b->opaqueMainFrame,
+                             q.tag != nullptr && q.tag->material != nullptr ? engine::materials::resourceName(q.tag->material) : "?");
+            }
+            dropBlas(b->id, false);
+        }
     }
 }
 

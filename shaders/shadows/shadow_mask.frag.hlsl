@@ -52,7 +52,9 @@ float4 PSMain(float4 position : SV_Position) : SV_Target0 {
     if (dbg == 1u) mask = level;
     else if (dbg == 2u) mask = shadow;
     else if (dbg == 3u) mask = terrain;
-    else if (dbg == 4u) mask = lerp(1.0, rtVis, rtWeight);
+    // rt_term: the RT term alone (lit beyond its range); on a frame the RT passes skipped (no cascades, no RT scene: rt.x == 0) it
+    // shows the cascade term instead of a fully lit picture (rt-shadows.md 17)
+    else if (dbg == 4u) mask = b.Get().rt.x != 0u ? lerp(1.0, rtVis, rtWeight) : shadow * terrain;
     else if (dbg == 5u) mask = rtWeight;
     return float4(mask, mask, mask, mask);
 }

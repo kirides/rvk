@@ -1,0 +1,6 @@
+id          = "rvk_leakcam"
+name        = "Renderer test: orbit the camera around the hero of a loaded save"
+version     = "1.0.0"
+author      = "risen-enhanced-graphics"
+description = "Quick-loads the copy's QuickSave.save, then the orbit camera turns around the hero in steps with one picture each (RT shadow indoor leak, docs/research/rt-shadows.md 17)."
+main        = "main.lua"
