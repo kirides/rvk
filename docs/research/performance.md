@@ -433,7 +433,7 @@ but the engine-shader-hash -> define list + material-graph snippet mapping canno
 
 Scene and recipe as in section 14 (savegame, lod 2x, vsync off, `-PlayerDefaults`).
 
-* **Sun cascade update stride** (`debug.shadow_stride`, 1..4, default 2; `engine/shadow_maps.cpp`): the `eCCascadeShadowMap::RenderShadowMaps`
+* **Sun cascade update stride** (`debug.shadow_stride`, 0..4, default 0 = auto: 1 in Full, 2 in Wrapper since 2026-11-30, shadows.md 9; `engine/shadow_maps.cpp`): the `eCCascadeShadowMap::RenderShadowMaps`
   pre-hook skips the call on alternate frames while the camera is nearly still. Conditions for a skip (all): the camera moved
   < 1.5 m and its view-projection rows 0..2 changed < 0.015 (~1 deg), measured against the previous frame's camera block
   (`RenderShadowMaps` runs BEFORE the main view, so the current camera is not read yet); sun direction changed < ~0.1 deg; cascade
