@@ -17,6 +17,8 @@
 #include <spdlog/spdlog.h>
 
 #include "core/caps.h"
+#include "engine/hemisphere.h"
+#include "engine/scene_light.h"
 #include "enh/rhi_scope.h"
 #include "enh/rt_scene.h"
 #include "shader/embedded.h"
@@ -185,12 +187,23 @@ void WaterRt::record(d3d9::PassContext& ctx) {
     p.reach[0] = t.reach;
     p.reach[1] = 0.0015f;  // a slightly wider cone than a mirror's (the water is never quite still)
     p.reach[2] = 20000.0f;
-    std::memcpy(p.fogColor, light_.fogColor, 16);
-    std::memcpy(p.fogParams, light_.fogParams, 16);
-    std::memcpy(p.indoor, light_.indoor, 16);
-    std::memcpy(p.sh, light_.sh, sizeof(p.sh));
-    std::memcpy(p.sunColor, light_.sunColor, 16);
-    std::memcpy(p.sunDir, light_.sunDir, 16);
+    // the light of THIS frame (engine/scene_light.*, the hemisphere hook): the water draw's constants (setLight) come after this pass,
+    // they are the fallback (no sun in a light set, no main view yet)
+    Light lit = light_;
+    {
+        engine::hemisphere::Light hemi;
+        if (engine::hemisphere::latest(hemi)) {
+            std::memcpy(lit.sh, hemi.regs, sizeof(lit.sh));
+            std::memcpy(lit.indoor, hemi.indoor, sizeof(hemi.indoor));
+        }
+        engine::scenelight::apply(lightUse_, lit.sunColor, lit.sunDir, lit.fogColor, lit.fogParams);
+    }
+    std::memcpy(p.fogColor, lit.fogColor, 16);
+    std::memcpy(p.fogParams, lit.fogParams, 16);
+    std::memcpy(p.indoor, lit.indoor, 16);
+    std::memcpy(p.sh, lit.sh, sizeof(p.sh));
+    std::memcpy(p.sunColor, lit.sunColor, 16);
+    std::memcpy(p.sunDir, lit.sunDir, 16);
     for (std::uint32_t i = 0; i < n; ++i) {
         const Body& b = *list[i].second;
         p.plane[i][0] = b.plane[0];
@@ -275,6 +288,7 @@ void WaterRt::logStats() {
     lastLog_ = now;
     spdlog::info("enh: water.rt: tier {}, image {}x{}, {} bodies, {} passes ({} skipped: no RT scene / inputs / pipeline yet)", tier_, lastWidth_,
                  lastHeight_, lastBodies_, passes_, skipped_);
+    spdlog::info("enh: water.rt: {}", engine::scenelight::describe(lightUse_));
 }
 
 }  // namespace rvk::enh

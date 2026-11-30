@@ -150,6 +150,9 @@
     /* virtual void eCHemisphere_PS::AddToLightList(eSShaderMaterialLightList&) (0x593c20): updates the hemisphere's SH when    \
        dirty and copies it (7 registers in the c15..c21 layout) to list +0xb8, its indoor colour to list +0x128 */              \
     X(hemisphereAddToLightList, L"Engine.dll", "?AddToLightList@eCHemisphere_PS@@UEAAXAEAUeSShaderMaterialLightList@@@Z", false) \
+    /* virtual void eCDirectionalLight_PS::AddToLightList(eSShaderMaterialLightList&) (0x591d90, engine/scene_light.*): the first directional   \
+       light of a set (list byte +0 = 0): list +0x04 colour x intensity (c22), +0x14 specular x intensity (c23), +0x24 = -direction (c24) */  \
+    X(directionalLightAddToLightList, L"Engine.dll", "?AddToLightList@eCDirectionalLight_PS@@MEAAXAEAUeSShaderMaterialLightList@@@Z", false) \
     /* illumination census (engine/illum_census.*, frame-ownership.md F0): eCLightSet::UpdateIllumination 0x579c70, eCIlluminated_PS::UpdateIllumination 0x595300, SetLightSet 0x5972e0, eCIlluminationAdmin::UpdateLightSets 0x575130 (once per frame) */ \
     X(lightSetUpdateIllumination, L"Engine.dll", "?UpdateIllumination@eCLightSet@@QEAA_NXZ", false)                              \
     X(illumPsUpdateIllumination, L"Engine.dll", "?UpdateIllumination@eCIlluminated_PS@@QEAAXXZ", false)                          \

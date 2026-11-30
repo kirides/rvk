@@ -32,6 +32,7 @@
 #include "engine/exit_guard.h"
 #include "engine/high_fps.h"
 #include "engine/hemisphere.h"
+#include "engine/scene_light.h"
 #include "engine/lights.h"
 #include "engine/fast_sort.h"
 #include "engine/load_accel.h"
@@ -498,6 +499,7 @@ void onProcessAttach(void* module) {
     if (ok && g_config.mode == Mode::Vulkan) {
         engine::scene::install();
         engine::shadowmaps::install();
+        engine::scenelight::install();  // the sun light + fog of this frame for the RT passes (docs/research/rtgi.md 29.1)
         engine::hemisphere::install();  // the weather hemisphere light for the GI sky (docs/research/rtgi.md 17)
         engine::lights::install();      // the illumination admin: all of the world's lights for the GI (rtgi.md 19)
         engine::scenetable::install();  // the GPU scene's signal-fed instance table (docs/research/gpu-scene.md)

@@ -31,6 +31,7 @@
 
 #include "d3d9/device.h"
 #include "engine/lights.h"
+#include "engine/scene_light.h"
 #include "rhi/rhi.h"
 #include "shader/abi.h"
 
@@ -247,6 +248,7 @@ private:
     d3d9::inject::Point updatedAtPoint_ = d3d9::inject::Point::AfterDepthPrepass;
     std::uint64_t consumedSame_ = 0, consumedStale_ = 0, updatedLate_ = 0, hemiChanged_ = 0, hemiCalledAfter_ = 0, screenSame_ = 0, screenStale_ = 0;
     bool sunFromLight_ = false;
+    engine::scenelight::Usage lightUse_;
     float sunDrawDot_ = 0.0f;
     std::vector<AmbientTally> ambient_;
     std::vector<SunTally> sun_;

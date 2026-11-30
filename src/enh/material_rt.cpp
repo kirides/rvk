@@ -11,6 +11,7 @@
 #include "d3d9/semantics.h"
 #include "enh/gbuffer.h"
 #include "engine/hemisphere.h"
+#include "engine/scene_light.h"
 #include "engine/weather.h"
 #include "enh/rain_wetness.h"
 #include "enh/rhi_scope.h"
@@ -129,6 +130,7 @@ void MaterialRt::observe(d3d9::Device& dev, const d3d9::ReplaceQuery& q) {
         if (c[0] + c[1] + c[2] > 1e-4f) {
             std::memcpy(sunColor_, c, 16);
             std::memcpy(sunDir_, dev.psConstant(static_cast<std::uint32_t>(dir.reg + 2)), 16);
+            engine::scenelight::compare(lightUse_, sunColor_, sunDir_, nullptr, nullptr);
         }
     }
     const auto& fc = ps->semantics[Semantic::FogColor];
@@ -137,6 +139,7 @@ void MaterialRt::observe(d3d9::Device& dev, const d3d9::ReplaceQuery& q) {
         std::memcpy(fogColor_, dev.psConstant(static_cast<std::uint32_t>(fc.reg)), 16);
         std::memcpy(fogParams_, dev.psConstant(static_cast<std::uint32_t>(fs.reg)), 16);
         haveFog_ = true;
+        engine::scenelight::compare(lightUse_, nullptr, nullptr, fogColor_, fogParams_);
     }
 }
 
@@ -252,16 +255,22 @@ void MaterialRt::record(d3d9::PassContext& ctx) {
     updateRain();
     p.strength[2] = wet_ * s_.rain;
     p.strength[3] = s_.puddles;
+    float sunC[4], sunD[4];
+    std::memcpy(sunC, sunColor_, 16);
+    std::memcpy(sunD, sunDir_, 16);
     std::memcpy(p.fogColor, fogColor_, 16);
     std::memcpy(p.fogParams, fogParams_, 16);
-    if (!haveFog_) p.fogParams[2] = 0.0f;  // no fog seen yet: none
+    // this frame's sun and fog from the engine's sources (engine/scene_light.h); the lit draws' constants seen so far are the fallback
+    const bool fogHook = engine::scenelight::fog(fogProbe_);
+    engine::scenelight::apply(lightUse_, sunC, sunD, p.fogColor, p.fogParams);
+    if (!haveFog_ && !fogHook) p.fogParams[2] = 0.0f;  // no fog seen yet: none
     engine::hemisphere::Light hemi;
     if (engine::hemisphere::latest(hemi)) {
         std::memcpy(p.sh, hemi.regs, sizeof(p.sh));
         std::memcpy(p.indoor, hemi.indoor, sizeof(hemi.indoor));
     }
-    std::memcpy(p.sunColor, sunColor_, 16);
-    std::memcpy(p.sunDir, sunDir_, 16);
+    std::memcpy(p.sunColor, sunC, 16);
+    std::memcpy(p.sunDir, sunD, 16);
     std::memcpy(pa.ptr, &p, sizeof(p));
     MaterialRtPush push{};
     push.h.frame = ctx.frameBlock.bits;
@@ -381,16 +390,22 @@ void MaterialRt::recordGlass(d3d9::PassContext& ctx) {
     p.reach[2] = 20000.0f;
     p.strength[0] = s_.environment;
     p.strength[1] = s_.strength;
+    float sunC[4], sunD[4];
+    std::memcpy(sunC, sunColor_, 16);
+    std::memcpy(sunD, sunDir_, 16);
     std::memcpy(p.fogColor, fogColor_, 16);
     std::memcpy(p.fogParams, fogParams_, 16);
-    if (!haveFog_) p.fogParams[2] = 0.0f;
+    // this frame's sun and fog from the engine's sources (engine/scene_light.h); the lit draws' constants seen so far are the fallback
+    const bool fogHook = engine::scenelight::fog(fogProbe_);
+    engine::scenelight::apply(lightUse_, sunC, sunD, p.fogColor, p.fogParams);
+    if (!haveFog_ && !fogHook) p.fogParams[2] = 0.0f;
     engine::hemisphere::Light hemi;
     if (engine::hemisphere::latest(hemi)) {
         std::memcpy(p.sh, hemi.regs, sizeof(p.sh));
         std::memcpy(p.indoor, hemi.indoor, sizeof(hemi.indoor));
     }
-    std::memcpy(p.sunColor, sunColor_, 16);
-    std::memcpy(p.sunDir, sunDir_, 16);
+    std::memcpy(p.sunColor, sunC, 16);
+    std::memcpy(p.sunDir, sunD, 16);
     std::memcpy(pa.ptr, &p, sizeof(p));
     MaterialRtPush push{};
     push.h.frame = ctx.frameBlock.bits;
@@ -459,6 +474,7 @@ void MaterialRt::logStats() {
     lastLog_ = now;
     spdlog::info("enh: materials.rt: tier {}, trace {}x{}, {} passes ({} skipped: no RT scene / G-buffer / pipelines yet), sun ({:.2f}, {:.2f}, {:.2f}), rain {:.2f} wetness {:.2f}",
                  tier_, lastTraceW_, lastTraceH_, passes_, skipped_, sunColor_[0], sunColor_[1], sunColor_[2], rainShare_, wet_);
+    spdlog::info("enh: materials.rt: {}", engine::scenelight::describe(lightUse_));
 }
 
 }  // namespace rvk::enh
