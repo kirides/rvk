@@ -321,6 +321,38 @@ return {
         time = { 13, 0 }, weather = "Sunny_Full", explicit = true,
         notes = "eye height inland from the beach, +0 m along the walk to the cliff",
     },
+    {
+        id = "jungle_back_0",
+        player = { x = 8130, y = 5541, z = -1188, yaw = 0 },
+        camera = { target = { 0, 200, 0 }, yaw = 0, pitch = -20, distance = 500 },
+        hide_player = true, hide_npcs = 3000,
+        time = { 15, 0 }, weather = "Sunny_Full", explicit = true,
+        notes = "the jungle looking along yaw 0 (sun azimuth search): a broadleaf tree behind the camera whose shadow falls in front must keep its leaves in the RT shadows (rt-shadows.md 15)",
+    },
+    {
+        id = "jungle_back_90",
+        player = { x = 8130, y = 5541, z = -1188, yaw = 90 },
+        camera = { target = { 0, 200, 0 }, yaw = 90, pitch = -20, distance = 500 },
+        hide_player = true, hide_npcs = 3000,
+        time = { 15, 0 }, weather = "Sunny_Full", explicit = true,
+        notes = "the jungle looking along yaw 90 (sun azimuth search): a broadleaf tree behind the camera whose shadow falls in front must keep its leaves in the RT shadows (rt-shadows.md 15)",
+    },
+    {
+        id = "jungle_back_180",
+        player = { x = 8130, y = 5541, z = -1188, yaw = 180 },
+        camera = { target = { 0, 200, 0 }, yaw = 180, pitch = -20, distance = 500 },
+        hide_player = true, hide_npcs = 3000,
+        time = { 15, 0 }, weather = "Sunny_Full", explicit = true,
+        notes = "the jungle looking along yaw 180 (sun azimuth search): a broadleaf tree behind the camera whose shadow falls in front must keep its leaves in the RT shadows (rt-shadows.md 15)",
+    },
+    {
+        id = "jungle_back_270",
+        player = { x = 8130, y = 5541, z = -1188, yaw = 270 },
+        camera = { target = { 0, 200, 0 }, yaw = 270, pitch = -20, distance = 500 },
+        hide_player = true, hide_npcs = 3000,
+        time = { 15, 0 }, weather = "Sunny_Full", explicit = true,
+        notes = "the jungle looking along yaw 270 (sun azimuth search): a broadleaf tree behind the camera whose shadow falls in front must keep its leaves in the RT shadows (rt-shadows.md 15)",
+    },
     -- a night variant for native.picture_check (frame-ownership.md 14.36: torch-lit SpeedTrees; frozen, no thunder)
     {
         id = "harbour_night_north",

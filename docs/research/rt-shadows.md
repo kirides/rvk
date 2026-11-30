@@ -443,3 +443,37 @@ one query.
   (lit ground, rays through leaves) pays two traversals, and the leaves are the cut-outs; a ray that opaque geometry blocks saves the leaves' alpha tests.
   The water's reflection rays are different (water.rt kept it: mostly blocked by opaque shore geometry). **Not adopted**: the one query stays the default,
   bit 128 stays as the A/B for later scenes. A per-pixel choice (opaque first only where the history says "blocked") is untested.
+
+## 15. Trees behind the camera lost their leaves in the RT shadows (GitHub issue kirides/rvk#1, 2026-11-30)
+
+**Bug** [C]: with `shadows.rt=near|extended` a tree the main view does not draw (behind the player) cast only its trunk / branch shadow in front of the player,
+no leaf shadow (Wrapper and Full).
+
+**Cause** [C]: leaves (SpeedTree op > 1) have no rest pose (`animatedOnly`, 6): the only thing that puts them in the TLAS is the wind-animated capture of
+`RtScene::observeTree`, and observe() / every `observeTree` call site accepted leaves only from the main view's solid pass (`leafAnimated`). Branches and fronds
+get their rest pose from any sighting, including the cascades' draws; leaves had no such source. A tree behind the camera is drawn by the sun cascades only.
+
+**Fix** [C]: the cascades' tree draws (`View::Shadow`, any cascade, also a lamp's shadow map) feed `observeTree` too, as the characters' cap5 does (7):
+* `setAnimated(consumer, on, range, cascades)`: RT shadows ask for it (`treeCascade_`, log `animated SpeedTrees from the sun cascades' views on`); GI does not. Off
+  (`shadows.rt` off, `shadows.rt_wind` off) = nothing new runs. `RVK_NO_CASCADE_TREES=1` = the old behaviour (A/B).
+* `leafAnimated` / `treeBatchOk` / the plain-draw call accept the cascade views; `treeObserveNoop` (tree reuse) no longer short-cuts cascade leaves.
+* `observeTree` for a cascade draw: capture variant only (never the F4-5 compute: its layout / constants belong to the main view's draw), header bit 31 = the
+  stored operand is the world position (the cascade's view-projection is not the camera's), `DynDraw::main = false`.
+* Cost control: a tree whose main-view draw was observed in the last frame (`treeMainSeen_`) is left to the main view (the cascades draw first, so a tree newly in
+  view is captured twice for one frame and the main view's capture replaces the cascade's in `dyn_`); one cascade's capture serves the others; own budget
+  `kMaxCascadeTrees` = 64 per frame (the main view keeps its 160); `animRange_` and the 512 draw cap apply as before.
+* Persistence [C]: a cascade-only tree is captured on the frames the cascades are drawn; on a skipped frame (`debug.shadow_stride` 2 = every other frame while the
+  camera is still) `buildDynamic` takes the previous frame's capture (`dynPrev_`, one frame) like a character's. A stride of 3 or 4 would let a cascade-only tree
+  drop out for a frame ([I], not measured; `debug.rt_shadow_sync` = cascades every frame).
+* rvk.log: `rt: scene: cascade trees (interval): N draws seen in the sun cascades' views, C captured, M left to the main view, D already captured by another
+  cascade, B over budget` (5 s).
+
+**Evidence** [C] (jungle, `mods/rvkcompare` spots `jungle_back_<yaw>` = explicit spots, hero anchor of `jungle`, Sunny_Full 15:00, `shadows.rt=near`, 1600x900;
+yaw 270 has the sun behind the camera and a broadleaf tree behind it; mean luma of a 230 x 110 px ground patch lit by that tree's leaves, in the same pose):
+Wrapper before 62.8 / after 50.5 / `shadows.rt=off` (the cascades = the reference) 53.4; second run before 60.8 / after 50.6; Full before 62.7 / after 52.4
+(pictures: `rvk-work\scratch\rtleaf\crop270.png`, `crop_full.png`). Counters (Wrapper, 5 s): ~66 - 72 k cascade tree draws seen, ~3 - 4 k captured (~5 per frame),
+14 - 16 k left to the main view, 1.2 - 1.7 k duplicates, 0 over budget; Full: animated trees in the TLAS 160 -> 187. Full takes the cascade captures through the
+composed cascade draws (the owned tree runs of the main view are unchanged: they stay compute / rest pose, a cascade draw in an owned replay is skipped).
+Cost (RisenTest.exe, `-Perf`, jungle poses 270 / 180, private copy, another process on the GPU: noisy): frame interval p50 5.6 - 5.9 -> 5.6 - 6.0 ms, CPU per frame
+5.1 - 5.9 -> 5.7 - 6.7 ms, GPU per frame 2.75 - 3.06 -> 2.77 - 3.25 ms (about +0.1 ms each), `rt.scene` CPU 0.65 -> 0.64 ms in the last window.
+Checks: `rvk_tests` 371 / 0 failures; first run with `-Validation` + GPU-assisted validation: no VUID, no error.

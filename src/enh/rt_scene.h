@@ -106,7 +106,9 @@ public:
     // are captured like characters (their vertex shader writes the wind-animated world positions: the draw of the main
     // view's solid pass) and their BLAS is refitted from that every frame; the instance of the rest pose is left out of the
     // TLAS while the animated one stands in for it. Needs setDynamic.
-    void setAnimated(const void* consumer, bool on, float rangeUnits);
+    // `cascades` (rt-shadows.md 15): the trees the sun cascades draw but the main view does not (behind the camera) are captured from the cascades' draws
+    // too (their vertex shader's world-position operand), so their leaves cast shadows into the view
+    void setAnimated(const void* consumer, bool on, float rangeUnits, bool cascades = false);
     bool dynamicSupported() const;
     // Characters skinned by a compute pass (rt-shadows.md 10): the draw's own vertex buffer + the bone matrices of its vertex shader
     // constants (copied at the draw: the first skinned draw of a frame, in the z pre-pass or a sun cascade, has this frame's pose)
@@ -576,6 +578,10 @@ private:
     bool animated_ = false;
     float animRange_ = 4500.0f;                        // units from the camera
     std::uint32_t dynTrees_ = 0;                       // this frame's tree captures
+    std::uint32_t dynTreesCasc_ = 0;                   // ... of them from a sun cascade's views (a budget of their own: the cascades draw before the main view)
+    std::unordered_set<const void*> animCascade_;      // the consumers that want the cascades' trees
+    bool treeCascade_ = false;                         // animated_ and one of them
+    std::unordered_map<std::uint64_t, std::uint64_t> treeMainSeen_;  // tree instance key -> the last frame its main-view draw was observed (the cascades leave those to the main view)
     std::unordered_set<std::uint64_t> animatedKeys_;   // rest-pose instances whose animated BLAS was built this frame (left out of the TLAS)
     bool dynamic_ = false;
     bool captureRegistered_ = false;
@@ -858,6 +864,7 @@ private:
     struct Interval {
         std::uint64_t holeFrames = 0, holes = 0;  // frames whose dynamic instances fell short of the count (TLAS built over fewer), and by how many
         std::uint64_t treeDraws = 0, treeFar = 0, treeCaptured = 0;  // observeTree: calls, beyond the range, captures requested
+        std::uint64_t cascTreeDraws = 0, cascTreeCaptured = 0, cascTreeMain = 0, cascTreeDup = 0, cascTreeBudget = 0;  // the same for sun cascade views: calls, captures, left to the main view, duplicates (another cascade), over budget
         std::uint64_t solidWithSkin = 0, solidNoSkin = 0, solidCaptureSkipped = 0;
         std::uint64_t skinIneligible = 0, skinDraws = 0;  // skinned draws of the cascades / pre-pass the skinning pass could not take (morph targets, dynamic buffer) / took
         std::uint64_t charCurrent = 0, charPrevious = 0, charSkinned = 0;  // characters' BLAS refits: from this frame's capture / the previous frame's / of them by the skinning pass
