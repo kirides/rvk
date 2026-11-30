@@ -94,7 +94,7 @@ void RtShadows::apply(const Settings& s) {
         engine::shadowmaps::setEveryFrame(settings_.sync);
         // the trees in the wind (RtScene::observeTree) within the range + the cascade blend and a tree's reach
         const float range = (settings_.rangeMetres > 0.0f ? settings_.rangeMetres : modeRangeMetres(settings_.mode)) * 100.0f + 1500.0f;
-        scene_->setAnimated(this, settings_.wind, range);
+        scene_->setAnimated(this, settings_.wind, range, true);
     }
     if (want) {
         spdlog::info("enh: shadows.rt: mode {} (range {:.0f} m), softness {:.2f} deg, quality {}, filter {:.2f}, bias {:.1f}, debug {}", settings_.mode,

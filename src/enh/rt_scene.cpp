@@ -39,6 +39,7 @@ constexpr std::uint32_t kMaxBatch = 64;                    // instances read per
 constexpr std::uint64_t kChurnWindow = 90;   // frames: a range with kChurnLimit new instances in this many is volatile (rt-shadows.md 5)
 constexpr std::uint32_t kChurnLimit = 48;
 constexpr std::uint64_t kVolatileKeep = 3;   // frames a volatile range's instance stays in the TLAS after its last sighting
+constexpr std::uint32_t kMaxCascadeTrees = 64;    // ... of them from the sun cascades' views (trees the main view does not draw), counted apart
 constexpr std::uint32_t kMaxAnimatedTrees = 160;  // SpeedTree draws captured per frame (their captures take 32 bytes per vertex of the frame's ring)
 // F4-5 (native.tree_wind): the stages line reads these (TreeWindState)
 std::atomic<bool> g_treeWindArmed{false};
@@ -514,8 +515,10 @@ void RtScene::observe(d3d9::Device& dev, const d3d9::ReplaceQuery& q) {
     // SpeedTree leaves (op > 1): cards positioned by their vertex shader (wind, facing), so there is no rest pose to put in the
     // TLAS: only the animated capture of the main view's solid pass stands for them (observeTree), the static BLAS only gives
     // the topology and the material (`animatedOnly`)
+    // (rt-shadows.md 15: a tree the main view does not draw (behind the camera) is drawn by the sun cascades: their draws feed the capture too)
+    const bool treeView = (q.phase.view == View::Main && q.phase.pass == Pass::Solid) || (treeCascade_ && q.phase.view == View::Shadow);
     const bool leaf = speedTree && q.tag != nullptr && q.tag->opDesc > 1;
-    const bool leafAnimated = leaf && animated_ && q.phase.view == View::Main && q.phase.pass == Pass::Solid;
+    const bool leafAnimated = leaf && animated_ && treeView;
     if (speedTree && (q.tag == nullptr || (leaf && !leafAnimated))) return reject(q.tag == nullptr ? "untagged" : kWhyLeaves);  // P4
     // the vertex shader's verdict (cached by its hash and the draw's instancing: most rejected draws stop here)
     {
@@ -698,7 +701,7 @@ void RtScene::observe(d3d9::Device& dev, const d3d9::ReplaceQuery& q) {
         if (in != nullptr && tableOn_ && in->ambiguous) tableDropInstance(in->key);
         if (in != nullptr && tableOn_ && !speedTree) tableObserved(q, *b, *in, rows, sr.second, havePre ? &pre : nullptr);
         if (in != nullptr && speedTree && q.phase.view == View::Main && q.phase.pass == Pass::Solid) treeSetNote(dev, *in);
-        if (in != nullptr && speedTree && animated_ && q.phase.view == View::Main && q.phase.pass == Pass::Solid) {
+        if (in != nullptr && speedTree && animated_ && treeView) {
             TreeBatch batch;
             observeTree(dev, q, *b, *in, rows, batch, 0, 1);
         }
@@ -726,7 +729,7 @@ void RtScene::observe(d3d9::Device& dev, const d3d9::ReplaceQuery& q) {
         ++tw_.rampAssumed;
     }
     TreeBatch treeBatch;
-    const bool treeBatchOk = speedTree && animated_ && fromStream && q.phase.view == View::Main && q.phase.pass == Pass::Solid;
+    const bool treeBatchOk = speedTree && animated_ && fromStream && treeView;
     for (std::uint32_t i = 0; i < n; ++i) {
         const float v = fromStream ? index[i] : static_cast<float>(i);
         if (fromStream && v != static_cast<float>(i)) {
@@ -953,8 +956,8 @@ bool RtScene::treeObserveNoop(const d3d9::CoverQuery& d) {
     const bool solid = d.phase.view == View::Main && d.phase.pass == Pass::Solid;
     if (!z && !solid && d.phase.view != View::Shadow) return false;
     if (d.tag->water != d3d9::draws::Water::None || (d.primitiveType != 4 && d.primitiveType != 5)) return false;
-    if (d.tag->opDesc > 1) {  // (a leaf outside the animated solid pass: "leaves (op > 1)", logged once; the main solid pass's leaves are taken while animated trees are on)
-        if (solid && animated_) return false;
+    if (d.tag->opDesc > 1) {  // (a cascade's leaves feed the trees' capture while treeCascade_; a leaf outside the animated solid pass: "leaves (op > 1)", logged once; the main solid pass's leaves are taken while animated trees are on)
+        if ((solid && animated_) || (treeCascade_ && animated_ && d.phase.view == View::Shadow)) return false;
         if (speedTreeLogged_.size() < 16 && !speedTreeLogged_.contains(kWhyLeaves)) return false;
         ++tts_.noop;
         return true;
@@ -3494,9 +3497,10 @@ void RtScene::rollDyn(std::uint64_t frame) {
     dynFrame_ = frame;
     dynEpoch_ = epoch;
     dynTrees_ = 0;
+    dynTreesCasc_ = 0;
 }
 
-void RtScene::setAnimated(const void* consumer, bool on, float rangeUnits) {
+void RtScene::setAnimated(const void* consumer, bool on, float rangeUnits, bool cascades) {
     if (on) {
         animConsumers_[consumer] = rangeUnits;
     } else {
@@ -3509,6 +3513,19 @@ void RtScene::setAnimated(const void* consumer, bool on, float rangeUnits) {
     if (want != animated_) spdlog::info("rt: scene: animated SpeedTrees {} (within {:.0f} m)", want ? "on" : "off", animRange_ / 100.0f);
     animated_ = want;
     if (!animated_) animatedKeys_.clear();
+    // (`RVK_NO_CASCADE_TREES=1`: the behaviour before rt-shadows.md 15, for A/B pictures)
+    static const bool noCascadeTrees = [] {
+        char e[8];
+        return GetEnvironmentVariableA("RVK_NO_CASCADE_TREES", e, sizeof e) > 0 && e[0] == '1';
+    }();
+    if (on && cascades && !noCascadeTrees) animCascade_.insert(consumer);
+    else animCascade_.erase(consumer);
+    const bool casc = animated_ && !animCascade_.empty();
+    if (casc != treeCascade_) {
+        spdlog::info("rt: scene: animated SpeedTrees from the sun cascades' views {}", casc ? "on" : "off");
+        treeMainSeen_.clear();
+    }
+    treeCascade_ = casc;
     vsVerdict_.clear();
 }
 
@@ -3517,8 +3534,12 @@ void RtScene::setAnimated(const void* consumer, bool on, float rangeUnits) {
 // (buildDynamic), and the TLAS takes it instead of the rest-pose instance of the registry (same key)
 void RtScene::observeTree(d3d9::Device& dev, const d3d9::ReplaceQuery& q, Blas& b, const rt::Registry::Instance& in, const rt::Rows& rows, TreeBatch& batch,
                           std::uint32_t index, std::uint32_t count) {
-    ++iv_.treeDraws;
+    // a sun cascade's draw (rt-shadows.md 15): a tree the main view does not draw (behind the camera) still casts its leaves' shadow into the view; the capture takes the
+    // vertex shader's world-position operand (header bit 31). Owned runs (Full) cannot capture: unchanged there
+    const bool casc = q.phase.view == View::Shadow;
     const bool replay = dev.ownedReplayActive();
+    if (casc && (!treeCascade_ || !animated_ || replay)) return;
+    ++(casc ? iv_.cascTreeDraws : iv_.treeDraws);
     const auto skip = [&](int why) {
         if (replay) ++tw_.ownedSkip[why];  // (owned runs: why an observed instance got no job)
     };
@@ -3532,9 +3553,28 @@ void RtScene::observeTree(d3d9::Device& dev, const d3d9::ReplaceQuery& q, Blas& 
     }
     const std::uint64_t frame = dev.frameValue();
     rollDyn(frame);
-    if (dynTrees_ >= kMaxAnimatedTrees || dyn_.size() >= 512) return skip(3);
-    for (const DynDraw& d : dyn_) {
-        if (d.key == in.key && d.main) return skip(4);
+    if (casc) {
+        // the cascades draw before the main view: a tree the main view drew last frame is left to it (no second capture); one cascade's capture serves the others
+        if (dynTreesCasc_ >= kMaxCascadeTrees || dyn_.size() >= 512) return void(++iv_.cascTreeBudget);
+        if (const auto it = treeMainSeen_.find(in.key); it != treeMainSeen_.end() && it->second + 1 >= frame) return void(++iv_.cascTreeMain);
+        for (const DynDraw& d : dyn_) {
+            if (d.key == in.key) return void(++iv_.cascTreeDup);
+        }
+    } else {
+        if (treeMainSeen_.size() > 16384) treeMainSeen_.clear();
+        treeMainSeen_[in.key] = frame;
+        if (dynTrees_ >= kMaxAnimatedTrees || dyn_.size() >= 512) return skip(3);
+        for (const DynDraw& d : dyn_) {
+            if (d.key == in.key && d.main) return skip(4);
+        }
+        // (the main view wins: a cascade's capture of the same tree this frame is dropped from the frame's list, its draw's capture simply goes unused)
+        for (std::size_t i = 0; i < dyn_.size(); ++i) {
+            if (dyn_[i].key == in.key && dyn_[i].tree && !dyn_[i].main) {
+                dyn_.erase(dyn_.begin() + static_cast<std::ptrdiff_t>(i));
+                --dynTreesCasc_;
+                break;
+            }
+        }
     }
     const bool index32 = b.key.index32 != 0;
     const rhi::GpuAddr indices = b.key.strip != 0 ? addrOf(*b.listIndices) : b.ibAddress.plus(static_cast<std::int64_t>(b.key.first) * (index32 ? 4u : 2u));
@@ -3542,7 +3582,7 @@ void RtScene::observeTree(d3d9::Device& dev, const d3d9::ReplaceQuery& q, Blas& 
     const std::uint32_t slots = b.maxVertex + 1;
     // F4-5 (native.tree_wind): the instance's positions by the compute pass; the capture only for a compare (composed draws: an owned run has no draw to capture)
     // or when the compute cannot take the declaration (composed: the capture as before; owned: the rest pose, counted)
-    const TreeLayoutEntry* tl = treeWind_ != 0 && treeWindReady() ? &treeLayout(q) : nullptr;
+    const TreeLayoutEntry* tl = !casc && treeWind_ != 0 && treeWindReady() ? &treeLayout(q) : nullptr;  // (a cascade's draw: the capture variant only)
     const bool compute = tl != nullptr && tl->ok && index < kMaxBatch && kInstanceDataBase + 4 * index + 3 < kInstanceDataEnd;
     if (tl != nullptr && !compute) ++tw_.refused;
     const bool capture = !replay && (!compute || treeWind_ == 2);
@@ -3558,7 +3598,7 @@ void RtScene::observeTree(d3d9::Device& dev, const d3d9::ReplaceQuery& q, Blas& 
             }
             // (compare: bit 31 = the capture stores the operand the vertex shader multiplies with its view-projection, i.e. its exact world position,
             // not the clip position turned back into the world through the inverse matrix (that round trip alone is off by up to ~0.7 units at the jungle))
-            const std::uint32_t header[4] = {slots | (compute ? 0x80000000u : 0u), 0, 0, 0};
+            const std::uint32_t header[4] = {slots | (compute || casc ? 0x80000000u : 0u), 0, 0, 0};
             std::memcpy(a.ptr, header, 16);
             // (compare: slots the vertex shader does not write must not look written)
             if (compute) std::memset(static_cast<std::uint8_t*>(a.ptr) + 16, 0, static_cast<std::size_t>(slots) * 32 * count);
@@ -3626,9 +3666,10 @@ void RtScene::observeTree(d3d9::Device& dev, const d3d9::ReplaceQuery& q, Blas& 
         db.updates = static_cast<std::uint32_t>((in.key >> 8) % 30);  // refits / rebuilds of the trees do not all fall in one frame
     }
     DynDraw d{in.key, cap, indices, slots, b.triangles, index32, false, true, b.id, requested};
+    d.main = !casc;
     dyn_.push_back(d);
-    ++dynTrees_;
-    if (capture) ++iv_.treeCaptured;
+    ++(casc ? dynTreesCasc_ : dynTrees_);
+    if (capture) ++(casc ? iv_.cascTreeCaptured : iv_.treeCaptured);
 }
 
 // the vertex layout the skinning pass reads (rt_skin.comp): stream 0: POSITION F3, BLENDWEIGHT0 F4, BLENDINDICES0 UBYTE4, TEXCOORD0 F2; the morph targets
@@ -5246,6 +5287,10 @@ void RtScene::logStats(bool force) {
                      "volatile ranges {}; tree draws {} ({} beyond the range, {} captured); BLAS refits from this frame's capture {} / the previous frame's {}; characters: {} from this frame's pose ({} skinned by compute) / {} from the previous frame's (skinning pass: {} draws taken, {} not eligible; solid-pass draws {} with / {} without a job, {} without a capture request); capture variant needs vertexPipelineStoresAndAtomics: {})",
                      iv_.dynamic - iv_.animatedTrees, iv_.animatedTrees, dynBlas_.size(), dynBuilt_, dynRefit_, iv_.volatileBlas, iv_.treeDraws, iv_.treeFar, iv_.treeCaptured, iv_.capCurrent, iv_.capPrevious,
                      iv_.charCurrent, iv_.charSkinned, iv_.charPrevious, iv_.skinDraws, iv_.skinIneligible, iv_.solidWithSkin, iv_.solidNoSkin, iv_.solidCaptureSkipped, dev_.game().gameCaps().vertexStores ? "yes" : "no");
+        if (treeCascade_) {
+            spdlog::info("rt: scene: cascade trees (interval): {} draws seen in the sun cascades' views, {} captured, {} left to the main view, {} already captured by another cascade, {} over budget",
+                         iv_.cascTreeDraws, iv_.cascTreeCaptured, iv_.cascTreeMain, iv_.cascTreeDup, iv_.cascTreeBudget);
+        }
         dynBuilt_ = dynRefit_ = 0;
     }
     if (treeWind_ != 0 || tw_.jobs != 0) {
