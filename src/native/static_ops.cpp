@@ -543,6 +543,10 @@ sc::DrawDesc& StaticOps::newDraw() {
     d.alphaRef = 0;
     d.maskSet = false;
     d.maskValue = 0.0f;
+    // WS33: a reused descriptor must not keep the previous draw's fading mask: a z / special pass draw sets maskSet + maskValue only, and a stale maskFading made its record serve
+    // maskRef * fade (a different alpha reference than the pass wrote: "block c5" DIFFERING, owned static / shadows turned off)
+    d.maskFading = false;
+    d.maskRef = 0;
     d.skyDome = false;
     d.particleGpu = 0;
     return d;
