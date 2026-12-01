@@ -1310,6 +1310,8 @@ public:
         float outputFps = 0.0f;   // ... and frames shown per second (generated ones included)
     };
     const LiveFrame& liveFrame() const { return live_; }
+    void holdAfterLoss();  // the GPU device is lost: log once (+ a notice to the player), pace the frame loop (device.cpp)
+    bool lossNoticed_ = false;
     void hitchDiag(std::chrono::steady_clock::time_point now);  // WS26: RVK_HITCH_MS / RVK_FRAME_CSV (device.cpp)
     Surface* backBuffer() { return backBufferSurface_; }
     // Manual frame generation (enh/framegen.h): set from the BeforePresent pass with the interpolated frame (display size, same

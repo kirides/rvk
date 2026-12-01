@@ -108,6 +108,8 @@ param(
     # new minidumps in bin\rvk\dumps, exit code 3 when the game crashed / hung on the way out
     [switch]$GracefulExit,
     [switch]$NoAutostart,
+    # what the autostart helper does on the first tick: 'new' game (default) or quick-'load' the copy's QuickSave (with -QuickSave: the very first world is the save's)
+    [ValidateSet('new', 'load')][string]$Start = 'new',
     # let the game take the foreground / move the cursor (default: risen-spass background mode)
     [switch]$AllowFocus,
     # start a renamed copy of Risen.exe in the test copy (risen-spass test-run.ps1 -Exe; created when missing), e.g.
@@ -260,6 +262,7 @@ if ($WaitForResult) { $spassArgs.WaitForResult = $true }
 if ($StallSeconds -gt 0) { $spassArgs.StallSeconds = $StallSeconds }
 if ($KeepRunning -or $GracefulExit) { $spassArgs.KeepRunning = $true }
 if ($NoAutostart) { $spassArgs.NoAutostart = $true }
+if ($Start -ne 'new') { $spassArgs.Start = $Start }
 if ($AllowFocus) { $spassArgs.AllowFocus = $true }
 if ($Exe -ne 'Risen.exe') { $spassArgs.Exe = $Exe }
 # Fullscreen request: <Window FullScreen="true"> in the copy's ConfigUser.xml (the key players have from ConfigDefault.xml;

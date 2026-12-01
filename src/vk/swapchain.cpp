@@ -325,7 +325,7 @@ void Swapchain::destroy() {
 bool Swapchain::acquire(VkSemaphore acquired, std::uint32_t& imageIndex) {
     RVK_ZONE("Swapchain::acquire");
     acquireNotReady_ = false;
-    if (swapchain_ == VK_NULL_HANDLE) {
+    if (swapchain_ == VK_NULL_HANDLE || ctx_->lost()) {
         return false;
     }
     if (fgActive_) {
@@ -350,6 +350,10 @@ bool Swapchain::acquire(VkSemaphore acquired, std::uint32_t& imageIndex) {
     }
     if (r == VK_ERROR_SURFACE_LOST_KHR) {
         if (!surfaceLost_.exchange(true)) spdlog::warn("vulkan: vkAcquireNextImageKHR: VK_ERROR_SURFACE_LOST_KHR");
+        return false;
+    }
+    if (r == VK_ERROR_DEVICE_LOST) {
+        ctx_->reportDeviceLost("vkAcquireNextImageKHR");  // (the first place that sees a loss when the GPU faulted after the last wait)
         return false;
     }
     if (r != VK_ERROR_OUT_OF_DATE_KHR) {

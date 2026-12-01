@@ -34,6 +34,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <chrono>
 #include <format>
 #include <fstream>
 #include <memory>
@@ -3231,6 +3232,46 @@ bool runDeviceLost(bool validation) {
     return failures == before;
 }
 
+// --device-lost, Vulkan (2026-12-01): a lost device holds. Context::simulateLost() = the state a real VK_ERROR_DEVICE_LOST leaves (the loss itself can not be provoked on a
+// driver without a crash): every later queue operation fails at once without reaching the driver, a frame loop that goes on submitting neither hangs, nor logs per
+// frame, nor produces validation errors (before: ~1250 failing frames in 30 s of a real session).
+bool runDeviceLostVulkan(bool validation) {
+    rhi::DeviceDesc dd;
+    dd.backend = rhi::Backend::Vulkan;
+    dd.validation = validation;
+    dd.messages = true;
+    dd.name = "rvk_rhitest device lost (Vulkan)";
+    auto dev = rhi::createVulkanDevice(dd);
+    if (!dev) {
+        std::printf("[vulkan] SKIP: no device\n");
+        return true;
+    }
+    const int before = failures;
+    int ran = 0;
+    dev->submitAndWait([&](rhi::CommandList& cl) {
+        cl.beginRegion("before the loss");
+        cl.endRegion();
+        ++ran;
+    });
+    check(ran == 1 && !dev->deviceLost(), "device alive before the loss");
+    check(dev->simulateDeviceLoss(), "simulated loss accepted");
+    check(dev->deviceLost(), "device reports lost");
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 50; ++i) {
+        dev->submitAndWait([&](rhi::CommandList& cl) {
+            cl.beginRegion("after the loss");
+            cl.endRegion();
+            ++ran;
+        });
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    check(ms < 2000.0, std::format("50 submissions after the loss took {:.0f} ms (no hang)", ms));
+    check(dev->deviceLost(), "device still lost");
+    check(dev->validationErrors() == 0, std::format("{} validation error(s) around the loss", dev->validationErrors()));
+    std::printf("[vulkan] device lost hold: %s (%d recordings, %.0f ms for 50 frames after the loss)\n", failures == before ? "PASS" : "FAIL", ran, ms);
+    return failures == before;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -3260,6 +3301,7 @@ int main(int argc, char** argv) {
                                 gbv ? "+ GPU-based validation (--gbv)" : "without GPU-based validation (--gbv adds it)");
     if (deviceLost) {
         runDeviceLost(validation);
+        runDeviceLostVulkan(validation);
         std::printf("%s: %d failure(s)\n", failures == 0 ? "PASS" : "FAIL", failures);
         return failures == 0 ? 0 : 1;
     }

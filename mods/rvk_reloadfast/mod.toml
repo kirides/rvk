@@ -1,0 +1,6 @@
+id          = "rvk_reloadfast"
+name        = "Quick load again right after a load"
+version     = "1.0.0"
+author      = "risen-enhanced-graphics"
+description = "Loads the quicksave, waits <frames> presents in the loaded world, loads again (teardown of a world only a few frames old; device-loss repro 2026-12-01)."
+main        = "main.lua"

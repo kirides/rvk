@@ -26,6 +26,22 @@ bool hasExtension(const std::vector<VkExtensionProperties>& exts, const char* na
     return std::ranges::any_of(exts, [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, name) == 0; });
 }
 
+// VK_EXT_device_address_binding_report: the loader hands the driver's bind / unbind events of GPU address ranges to this messenger
+VKAPI_ATTR VkBool32 VKAPI_CALL addressBindingCallback(VkDebugUtilsMessageSeverityFlagBitsEXT, VkDebugUtilsMessageTypeFlagsEXT type,
+                                                      const VkDebugUtilsMessengerCallbackDataEXT* data, void* user) {
+    if ((type & VK_DEBUG_UTILS_MESSAGE_TYPE_DEVICE_ADDRESS_BINDING_BIT_EXT) == 0 || data == nullptr) return VK_FALSE;
+    auto* ctx = static_cast<Context*>(user);
+    for (const VkBaseInStructure* p = static_cast<const VkBaseInStructure*>(data->pNext); p != nullptr; p = p->pNext) {
+        if (p->sType != VK_STRUCTURE_TYPE_DEVICE_ADDRESS_BINDING_CALLBACK_DATA_EXT) continue;
+        const auto* b = reinterpret_cast<const VkDeviceAddressBindingCallbackDataEXT*>(p);
+        const VkDebugUtilsObjectNameInfoEXT* o = data->objectCount > 0 && data->pObjects != nullptr ? &data->pObjects[0] : nullptr;
+        ctx->noteAddressBinding(b->bindingType == VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT, b->baseAddress, b->size, o != nullptr ? static_cast<std::uint32_t>(o->objectType) : 0,
+                                o != nullptr ? o->objectHandle : 0, o != nullptr ? o->pObjectName : nullptr, (b->flags & VK_DEVICE_ADDRESS_BINDING_INTERNAL_OBJECT_BIT_EXT) != 0);
+        break;
+    }
+    return VK_FALSE;
+}
+
 VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT,
                                              const VkDebugUtilsMessengerCallbackDataEXT* data, void* user) {
     auto* ctx = static_cast<Context*>(user);
@@ -217,6 +233,15 @@ bool Context::createInstance(const ContextOptions& options) {
         mci.pUserData = this;
         vkCreateDebugUtilsMessengerEXT(instance_, &mci, nullptr, &messenger_);
         spdlog::info("vulkan: validation layer enabled");
+    }
+    static const bool addrReport = GetEnvironmentVariableA("RVK_ADDR_REPORT", nullptr, 0) != 0;
+    if (debugUtils_ && addrReport) {
+        VkDebugUtilsMessengerCreateInfoEXT mci{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+        mci.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+        mci.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_DEVICE_ADDRESS_BINDING_BIT_EXT;
+        mci.pfnUserCallback = addressBindingCallback;
+        mci.pUserData = this;
+        if (vkCreateDebugUtilsMessengerEXT(instance_, &mci, nullptr, &addrMessenger_) == VK_SUCCESS) spdlog::info("vulkan: device address binding reports requested (RVK_ADDR_REPORT)");
     }
     return true;
 }
@@ -531,6 +556,13 @@ bool Context::createDevice(bool withRayTracing) {
         *tail = &fault;
         tail = &fault.pNext;
     }
+    VkPhysicalDeviceAddressBindingReportFeaturesEXT abr{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ADDRESS_BINDING_REPORT_FEATURES_EXT};
+    if (addrMessenger_ != VK_NULL_HANDLE && hasExtension(exts, VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME)) {
+        abr.reportAddressBinding = VK_TRUE;
+        enabled.push_back(VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME);
+        *tail = &abr;
+        tail = &abr.pNext;
+    }
     // AMD buffer markers (debug.crash_markers): GPU writes a value into host-visible memory when the command processor reaches
     // a command / when earlier work finished; read after a device loss to see how far the GPU got
     if (hasExtension(exts, VK_AMD_BUFFER_MARKER_EXTENSION_NAME)) {
@@ -678,6 +710,7 @@ bool Context::createAllocator() {
 
 VkResult Context::queueSubmit(const VkSubmitInfo2& submit, VkFence fence) {
     RVK_ZONE("vk::queueSubmit");
+    if (lost()) return VK_ERROR_DEVICE_LOST;  // (after a loss: nothing reaches the driver, nothing is logged again)
     VkResult r;
     {
         const std::lock_guard lock(queueMutex_);
@@ -689,6 +722,7 @@ VkResult Context::queueSubmit(const VkSubmitInfo2& submit, VkFence fence) {
 }
 
 VkResult Context::queueSubmit(std::uint32_t submitCount, const VkSubmitInfo* submits, VkFence fence) {
+    if (lost()) return VK_ERROR_DEVICE_LOST;
     VkResult r;
     {
         const std::lock_guard lock(queueMutex_);
@@ -701,6 +735,7 @@ VkResult Context::queueSubmit(std::uint32_t submitCount, const VkSubmitInfo* sub
 
 VkResult Context::queuePresent(const VkPresentInfoKHR& present) {
     RVK_ZONE("vk::queuePresent");
+    if (lost()) return VK_ERROR_DEVICE_LOST;
     VkResult r;
     {
         const std::lock_guard lock(queueMutex_);
@@ -713,6 +748,7 @@ VkResult Context::queuePresent(const VkPresentInfoKHR& present) {
 // VK_EXT_device_fault: what the driver knows about the loss (AMD: the faulting page / address ranges of a GPU page fault, the
 // vendor binary for Radeon GPU Detective). Logged once, at the first DEVICE_LOST any queue operation returns.
 void Context::reportDeviceLost(const char* where) {
+    lost_.store(true, std::memory_order_release);
     if (lostReported_.exchange(true)) return;
     // every line goes to rvk.log AND into the dump's text report (before, the report held only the first line: the fault data and the
     // unfinished crash-marker regions were logged after the dump was written)
@@ -754,6 +790,7 @@ void Context::reportDeviceLost(const char* where) {
                 const auto t = static_cast<std::uint32_t>(addrs[i].addressType);
                 line(std::format("device fault: address {} 0x{:x} (precision {} bytes): {}", i, static_cast<std::uint64_t>(addrs[i].reportedAddress),
                                  static_cast<std::uint64_t>(addrs[i].addressPrecision), t < std::size(kAddrType) ? kAddrType[t] : "?"));
+                if (const std::string d = describeAddress(static_cast<std::uint64_t>(addrs[i].reportedAddress)); !d.empty()) line(std::format("device fault: address {}: {}", i, d));
             }
             for (std::uint32_t i = 0; i < counts.vendorInfoCount && i < vendors.size(); ++i) {
                 line(std::format("device fault: vendor {}: {} (code 0x{:x}, data 0x{:x})", i, vendors[i].description,
@@ -785,6 +822,62 @@ void Context::reportDeviceLost(const char* where) {
     }
 }
 
+void Context::noteAddressBinding(bool bind, std::uint64_t base, std::uint64_t size, std::uint32_t objectType, std::uint64_t handle, const char* name, bool internalObject) {
+    const std::lock_guard lock(addrMutex_);
+    ++addrSeq_;
+    if (bind) {
+        AddrRange r;
+        r.size = size;
+        r.handle = handle;
+        r.type = objectType;
+        r.seq = addrSeq_;
+        r.internal = internalObject;
+        if (name != nullptr) r.name = name;
+        addrLive_[base] = std::move(r);
+        return;
+    }
+    AddrRange r;
+    if (const auto it = addrLive_.find(base); it != addrLive_.end()) {
+        r = std::move(it->second);
+        addrLive_.erase(it);
+    } else {
+        r.size = size;
+        r.handle = handle;
+        r.type = objectType;
+        r.internal = internalObject;
+    }
+    if (name != nullptr && *name != 0) r.name = name;  // (the debug name is known at the destroy, not at the bind)
+    r.size = std::max(r.size, size);
+    r.freedSeq = addrSeq_;
+    addrFreed_.emplace_back(base, std::move(r));
+    if (addrFreed_.size() > 16384) addrFreed_.pop_front();
+}
+
+// "" when RVK_ADDR_REPORT is off; else which bound range holds the address, or which freed range did (newest first) and how many binding events ago
+std::string Context::describeAddress(std::uint64_t address) const {
+    if (addrMessenger_ == VK_NULL_HANDLE) return {};
+    const std::lock_guard lock(addrMutex_);
+    const auto fmt = [&](std::uint64_t base, const AddrRange& r) {
+        return std::format("range 0x{:x} + 0x{:x} of object type {} 0x{:x} '{}'{} (bound at event {}{})", base, r.size, r.type, r.handle, r.name, r.internal ? " [internal]" : "", r.seq,
+                           r.freedSeq != 0 ? std::format(", freed at event {}", r.freedSeq) : std::string());
+    };
+    if (auto it = addrLive_.upper_bound(address); it != addrLive_.begin()) {
+        --it;
+        if (address < it->first + it->second.size) return "inside a LIVE " + fmt(it->first, it->second) + std::format(", event now {}", addrSeq_);
+    }
+    for (auto it = addrFreed_.rbegin(); it != addrFreed_.rend(); ++it) {
+        if (address >= it->first && address < it->first + it->second.size) {
+            return "inside a range that was UNBOUND (freed): " + fmt(it->first, it->second) + std::format(", event now {}", addrSeq_);
+        }
+    }
+    std::string around;
+    const auto above = addrLive_.upper_bound(address);
+    if (above != addrLive_.begin()) around += "; the live range below it: " + fmt(std::prev(above)->first, std::prev(above)->second) + std::format(" (gap {} bytes)", address - (std::prev(above)->first + std::prev(above)->second.size));
+    if (above != addrLive_.end()) around += "; the live range above it: " + fmt(above->first, above->second) + std::format(" (gap {} bytes)", above->first - address);
+    if (!addrLive_.empty()) around += std::format("; live ranges span 0x{:x} .. 0x{:x}", addrLive_.begin()->first, std::prev(addrLive_.end())->first + std::prev(addrLive_.end())->second.size);
+    return std::format("in no bound and no recently freed range (live ranges {}, freed kept {}, event now {}){}", addrLive_.size(), addrFreed_.size(), addrSeq_, around);
+}
+
 void Context::waitIdle() {
     if (device_ != VK_NULL_HANDLE) {
         const std::lock_guard lock(queueMutex_);
@@ -805,6 +898,7 @@ void Context::destroy() {
     }
     if (messenger_ != VK_NULL_HANDLE) {
         vkDestroyDebugUtilsMessengerEXT(instance_, messenger_, nullptr);
+        if (addrMessenger_ != VK_NULL_HANDLE) vkDestroyDebugUtilsMessengerEXT(instance_, addrMessenger_, nullptr);
         messenger_ = VK_NULL_HANDLE;
     }
     if (instance_ != VK_NULL_HANDLE) {

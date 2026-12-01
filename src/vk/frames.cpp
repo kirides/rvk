@@ -77,8 +77,8 @@ std::uint64_t Frames::completedValue() const {
 }
 
 void Frames::waitFor(std::uint64_t value) const {
-    if (value == 0) {
-        return;
+    if (value == 0 || ctx_->lost()) {
+        return;  // (a lost device: submissions are dropped, their values are never signalled, nothing is worth waiting for)
     }
     VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
     wi.semaphoreCount = 1;
@@ -188,7 +188,7 @@ bool Frames::submit(VkSemaphore waitAcquire, VkSemaphore signalRendered) {
     recording_ = false;
     ++frameValue_;
     if (r != VK_SUCCESS) {
-        spdlog::error("vulkan: vkQueueSubmit2: {}", resultString(r));
+        if (!ctx_->lost()) spdlog::error("vulkan: vkQueueSubmit2: {}", resultString(r));  // (a lost device: reported once by Context::reportDeviceLost)
         return false;
     }
     return true;
