@@ -49,7 +49,9 @@ float4 PSMain(float4 position : SV_Position) : SV_Target0 {
     float terrain = (shadow == 0.0 && dbg != 3u) ? 1.0 : varianceShadow(b, p);
     float mask = shadow * terrain;
     mask = lerp(mask, rtVis, rtWeight);
-    if (dbg == 1u) mask = level;
+    // cascades: the sun term alone, alternating dark / lit per cascade (c0 dark, c1 lit, c2 dark, lit beyond the range; the blend bands are the gradients between). The old 25 / 50 / 75 %
+    // steps were only a dimming of the sun light that a textured scene hides (S4: the boundaries could not be located in crops); a stripe pattern is readable everywhere the sun reaches
+    if (dbg == 1u) mask = 1.0 - abs(1.0 - fmod(level * 4.0 - 1.0, 2.0));
     else if (dbg == 2u) mask = shadow;
     else if (dbg == 3u) mask = terrain;
     // rt_term: the RT term alone (lit beyond its range); on a frame the RT passes skipped (no cascades, no RT scene: rt.x == 0) it

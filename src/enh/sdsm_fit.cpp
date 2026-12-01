@@ -136,6 +136,11 @@ void cpuFit(const Job& job, const std::uint32_t* bins, const std::uint32_t* stat
         in.sphereHi[1] = jc.sphereHi[1];
         in.driftCm = job.curTan[2];
         in.driftRad = job.curTan[3];
+        if ((job.head[1] & kJobMargin) != 0u) {
+            in.fixedCm = job.curAxes[0][3];
+            in.relative = job.curAxes[1][3];
+            in.filterTexels = job.curAxes[2][3];
+        }
         sm::sdsm::FitOut fo;
         const bool fitted = sm::sdsm::fit(in, ext, calm, fo);
         float lo[3] = {jc.sphereLo[0], jc.sphereLo[1], jc.sphereLo[2]}, hi[3] = {jc.sphereHi[0], jc.sphereHi[1], jc.sphereHi[2]};

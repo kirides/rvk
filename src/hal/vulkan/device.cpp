@@ -790,6 +790,7 @@ bool HalDevice::create(const Options& options, const eCAPIDevice::eSAPIStartPara
     shadows_->setRtShadows(rtShadows_.get());
     shadows_->setSdsmGpu(sdsmGpu_.get());
     sdsmGpu_->setUseGate([this]() { return staticOps_ != nullptr && staticOps_->cascadeViewsLeanNext(); });
+    sdsmGpu_->setMaskGate([this](int cascades) { return shadows_ && shadows_->maskPlanned(dev_, cascades); });
     if (rs.shadowsEnabled != nullptr) {
         for (settings::Setting* s : {rs.shadowsRt, rs.shadowsRtQuality, rs.shadowsRtRange, rs.rtShadowSync, rs.shadowsEnabled, rs.shadowsFilter,
                                      rs.shadowsBias, rs.shadowsDebug, rs.shadowsMapSize, rs.shadowsRange, rs.shadowsFit, rs.shadowsSoft, rs.shadowsSoftSize, rs.rtReflectionTweaks}) {
@@ -1361,13 +1362,15 @@ void HalDevice::applySdsmGpu() {
         char e[8]{};
         return GetEnvironmentVariableA("RVK_SDSM_GPU", e, sizeof e) > 0 && e[0] == '0';
     }();
-    static const bool check = [] {
+    static const char checkMode = [] {
         char e[8]{};
-        return GetEnvironmentVariableA("RVK_SDSM_GPU_CHECK", e, sizeof e) > 0 && e[0] != '0';
+        return GetEnvironmentVariableA("RVK_SDSM_GPU_CHECK", e, sizeof e) > 0 ? e[0] : '0';
     }();
+    const bool check = checkMode != '0' && checkMode != '2';  // 1: the compare against the CPU fit; 2: statistics of the same-frame result only
+    const bool stats = checkMode == '2';
     const auto& rs = settings::renderer();
     const bool sdsm = rs.shadowsEnabled != nullptr && rs.shadowsEnabled->asBool() && rs.shadowsFit != nullptr && rs.shadowsFit->asEnum() == "sdsm";
-    sdsmGpu_->setActive(!envOff && sdsm && sdsm_->enabled() && renderMode() == RenderMode::Full && dev_.cascadePark(), check);
+    sdsmGpu_->setActive(!envOff && sdsm && sdsm_->enabled() && renderMode() == RenderMode::Full && dev_.cascadePark(), check, stats);
 }
 
 void HalDevice::applyLod() {

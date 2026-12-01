@@ -3626,7 +3626,11 @@ void RtScene::observeTree(d3d9::Device& dev, const d3d9::ReplaceQuery& q, Blas& 
     const bool casc = q.phase.view == View::Shadow;
     const bool replay = dev.ownedReplayActive();
     const bool pre = q.phase.view == View::Main && q.phase.pass == Pass::DepthPrepass;  // (lat/8: the z pre-pass's sighting: compute only, this frame's wind before the TLAS)
-    if (casc && (!treeCascade_ || !animated_ || replay)) return;
+    // (S4, shadows.md 10.5: with the wind compute a cascade's draw needs no capture variant, composed or owned: the job reads the vertex buffer, the instance row and the wind
+    // constants, which the cascade's draw holds as well. A capture would keep the draw out of the packet cache, so its tree op never got a record and was composed again every
+    // frame while the main view did not draw the tree. The owned runs of the cascades take jobs here too)
+    const bool cascCompute = casc && treeWind_ == 1 && treeWindReady();
+    if (casc && (!treeCascade_ || !animated_ || (replay && !cascCompute))) return;
     ++(casc ? iv_.cascTreeDraws : iv_.treeDraws);
     const auto skip = [&](int why) {
         if (replay) ++tw_.ownedSkip[why];  // (owned runs: why an observed instance got no job)
@@ -3670,7 +3674,7 @@ void RtScene::observeTree(d3d9::Device& dev, const d3d9::ReplaceQuery& q, Blas& 
     const std::uint32_t slots = b.maxVertex + 1;
     // F4-5 (native.tree_wind): the instance's positions by the compute pass; the capture only for a compare (composed draws: an owned run has no draw to capture)
     // or when the compute cannot take the declaration (composed: the capture as before; owned: the rest pose, counted)
-    const TreeLayoutEntry* tl = !casc && treeWind_ != 0 && treeWindReady() ? &treeLayout(q) : nullptr;  // (a cascade's draw: the capture variant only)
+    const TreeLayoutEntry* tl = (!casc || cascCompute) && treeWind_ != 0 && treeWindReady() ? &treeLayout(q) : nullptr;  // (a cascade's draw: the capture variant unless the compute takes it, S4)
     const bool compute = tl != nullptr && tl->ok && index < kMaxBatch && kInstanceDataBase + 4 * index + 3 < kInstanceDataEnd;
     if (tl != nullptr && !compute) ++tw_.refused;
     const bool capture = !replay && !pre && (!compute || treeWind_ == 2);
@@ -3734,6 +3738,16 @@ void RtScene::observeTree(d3d9::Device& dev, const d3d9::ReplaceQuery& q, Blas& 
             } else if (preWindFrame_ == frame) {
                 ++(std::memcmp(preWind_, wind, sizeof(preWind_)) == 0 ? tw_.preWindSame : tw_.preWindDiff);
             }
+            // S4: a cascade's wind constants against the main view's of the same frame (the cascades come first: the main view's first draw compares)
+            if (casc) {
+                std::memcpy(cascWind_, wind, sizeof(cascWind_));
+                cascWindFrame_ = frame;
+            } else if (cascWindFrame_ == frame) {
+                // (c14..c22 = the wind itself; c23..c25 = the leaf cards' facing matrix: the cascade's draw holds the LIGHT's orientation, the main view's the camera's. The job takes the
+                // cascade's, i.e. the same pose the cascade's capture variant wrote before: cards that face the light, the shadow the raster draws)
+                ++(std::memcmp(cascWind_, wind, 36 * sizeof(float)) == 0 ? tw_.cascWindSame : tw_.cascWindDiff);
+                cascWindFrame_ = ~0ull;
+            }
             std::memcpy(c, wind, 16u * 16u);                                                       // c14..c29
             std::memcpy(c + 16 * 4, dev.vsConstant(kInstanceDataBase + 4 * index), 4u * 16u);  // the instance's row c32 + 4 i ..
             TreeJob j;
@@ -3748,6 +3762,7 @@ void RtScene::observeTree(d3d9::Device& dev, const d3d9::ReplaceQuery& q, Blas& 
             std::memcpy(j.words, tl->words, sizeof(j.words));
             treeJobs_.push_back(j);
             ++(replay ? tw_.owned : tw_.composed);
+            if (casc) ++tw_.cascJobs;
             if (pre) ++tw_.preJobs;
             if (capture) ++tw_.compareJobs;
             g_treeWindJobs.fetch_add(1, std::memory_order_relaxed);
@@ -5417,8 +5432,8 @@ void RtScene::logStats(bool force) {
                               tw_.windRegisterStale);
         }
         spdlog::info("rt: tree wind pre-pass (5 s): {} z draws seen ({} instances found in the registry, {} not yet known, {} without a built BLAS), {} jobs from them (the rest of the jobs: solid pass), "
-                     "wind constants of the pre-pass vs the solid pass's draws: {} equal / {} differing",
-                     tw_.preDraws, tw_.preInstances, tw_.preMiss, tw_.preNoBlas, tw_.preJobs, tw_.preWindSame, tw_.preWindDiff);
+                     "wind constants of the pre-pass vs the solid pass's draws: {} equal / {} differing; sun cascades: {} jobs (no capture variant), wind constants of the cascades vs the main view's of the same frame: {} equal / {} differing",
+                     tw_.preDraws, tw_.preInstances, tw_.preMiss, tw_.preNoBlas, tw_.preJobs, tw_.preWindSame, tw_.preWindDiff, tw_.cascJobs, tw_.cascWindSame, tw_.cascWindDiff);
         spdlog::info("rt: tree wind (5 s): {}, {} tree instances by compute ({} from owned runs, {} from composed draws), {} vertices, {} dispatches, captures requested {}, "
                      "declarations refused {}, ring full {}, dropped {}; tree batches with the identity instance stream assumed {} (readable but not 0, 1, 2, ...: {}); "
                      "owned-run instances without a job: BLAS not built {}, no camera {}, beyond the range {}, cap {}, already taken {}, no indices {}{}",

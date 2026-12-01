@@ -1671,8 +1671,9 @@ RendererSettings registerRendererSettings(Registry& reg) {
         .label = "Shadow debug view",
         .category = "Debug views",
         .tab = kTabDebug,
-        .description = "Developer view of the enhanced shadows: the shadow mask shows the cascade instead of the shadow (dark "
-                       "= the nearest cascade, lighter = farther ones, unshadowed beyond the shadow range), or only the cascades' or only "
+        .description = "Developer view of the enhanced shadows: the shadow mask shows the cascade instead of the shadow (the "
+                       "sun term alternates: nearest cascade dark, next one lit, third dark, lit beyond the shadow range; the blend bands "
+                       "are gradients), or only the cascades' or only "
                        "the terrain map's shadow.",
         .type = Type::Enum,
         .defaultValue = 0,

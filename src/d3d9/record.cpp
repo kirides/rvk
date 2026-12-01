@@ -145,6 +145,12 @@ void Device::parkReport() {
                  "texture released {} ({}), park turned off {} ({})",
                  s.parked - l.parked, d(ParkReason::AfterDepth), f(ParkReason::AfterDepth), f(ParkReason::Inject), d(ParkReason::Inject), f(ParkReason::Submit), d(ParkReason::Submit),
                  f(ParkReason::Read), d(ParkReason::Read), f(ParkReason::Release), d(ParkReason::Release), f(ParkReason::Off), d(ParkReason::Off));
+    std::string composed;
+    for (std::size_t k = 0; k < std::size(s.composedKind); ++k) {
+        const std::uint64_t n = s.composedKind[k] - l.composedKind[k];
+        if (n != 0) composed += std::format("{}{} {}", composed.empty() ? "" : ", ", draws::name(static_cast<draws::Kind>(k)), n);
+    }
+    if (!composed.empty()) spdlog::info("gpu: cascade park (5 s): plain (composed) draws in the cascade scopes by kind: {} (with a vertex capture: {})", composed, s.composedCaptured - l.composedCaptured);
     parkLast_ = s;
 }
 

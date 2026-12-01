@@ -2520,7 +2520,12 @@ const rhi::DynamicStateValues* Device::internDyn(const rhi::DynamicStateValues& 
 }
 
 void Device::submitPacket(DrawPacket& p) {
-    if (scopeParked_ && scenePipe_ == GamePipeline::None) ++parkComposed_[parkCur_];  // (S3: a plain draw in a cascade's scope reads the CPU's constants)
+    if (scopeParked_ && scenePipe_ == GamePipeline::None) {
+        ++parkComposed_[parkCur_];  // (S3: a plain draw in a cascade's scope reads the CPU's constants)
+        const scene::Phase ph = phases_.current();
+        ++parkStats_.composedKind[static_cast<std::size_t>(draws::classify(tag_.source, tag_.opDesc, ph.view, ph.pass))];
+        if (capture_ != nullptr) ++parkStats_.composedCaptured;
+    }
     p.vi = internVi(workVi_);
     p.dyn = internDyn(workDyn_);
     if (capture_ != nullptr) fillCapture(p);

@@ -55,6 +55,7 @@ bool g_gpuUseUpdate = false;                  // the answer for the current upda
 std::atomic<bool> g_sdsmReset{false};  // setOverrides (any thread) asks the render thread to start the state afresh
 std::atomic<float> g_playerRange{0.0f};   // the shadow range before the visible-depth clamp (the bins' zMax)
 constexpr int kSdsmCalmFrames = 90;       // an extent shrinks after this many frames below its grid value
+constexpr double kSdsmCalmSeconds = 0.0;  // the same-frame fit's extent hysteresis in seconds (0 = kSdsmCalmFrames fits; RVK_SDSM_CALM_SECONDS=1.5 measured: 25 - 30 % looser boxes, no fewer steps, shadows.md 10.5)
 constexpr int kSdsmMotionHold = 20;       // cascade updates (~1/3 s) the sphere is kept after a motion fallback: a fast turn would toggle sdsm / sphere every other update
 constexpr float kSdsmMaxAge = 3.0f;       // cascade updates a reduction may be old (counter difference)
 constexpr double kSdsmMaxSeconds = 0.25;
@@ -392,7 +393,19 @@ bool detourUpdateCamera(void* self, int face) {
                                     g_gpuFit.counter = g_counter.load(std::memory_order_relaxed);
                                     g_gpuFit.count = count;
                                     g_gpuFit.cut = g.cut;
-                                    g_gpuFit.calm = kSdsmCalmFrames;
+                                    // S4: the extent hysteresis counts fits, one per frame in Full (checked: shadows.md 10.5). A time-based window (RVK_SDSM_CALM_SECONDS) is available for A/B; the default stays 90 fits
+                                    {
+                                        static double lastTime = 0.0, avgDt = 0.0;
+                                        static const double calmSeconds = [] {  // RVK_SDSM_CALM_SECONDS=0: the plain 90 frames (A/B)
+                                            char e[16]{};
+                                            return GetEnvironmentVariableA("RVK_SDSM_CALM_SECONDS", e, sizeof e) > 0 ? std::atof(e) : kSdsmCalmSeconds;
+                                        }();
+                                        const double now = steadySeconds();
+                                        const double dt = now - lastTime;
+                                        lastTime = now;
+                                        if (dt > 0.0005 && dt < 0.5) avgDt = avgDt > 0.0 ? avgDt * 0.95 + dt * 0.05 : dt;
+                                        g_gpuFit.calm = check || !(avgDt > 0.0) ? kSdsmCalmFrames : std::clamp(static_cast<int>(calmSeconds / avgDt + 0.5), kSdsmCalmFrames, 720);
+                                    }
                                     auto* query = g_gpuUseQuery.load(std::memory_order_acquire);
                                     g_gpuUseUpdate = !check && query != nullptr && query();
                                     g_gpuFit.use = g_gpuUseUpdate;
@@ -427,7 +440,16 @@ bool detourUpdateCamera(void* self, int face) {
                                 if (!check) gc = nullptr;  // (the CPU path's data is only kept for the check)
                             }
                             // S3: the GPU fit of this frame replaces the CPU's late box; the engine gets the sphere's (a superset: its caster cull), the GPU box lies inside it
-                            sdsmUsed = collect && g_gpuUseUpdate && g_gpuFit.counter == g_counter.load(std::memory_order_relaxed) ? false : sdsmFit(idx, n, f, invL, size, nb, sideY, gc);
+                            // (S4, shadows.md 10.5: the CPU path's motion hold / sun margin belong to the late fit alone: a frame on the GPU fit neither consults nor keeps them, so a
+                            // check / composed fallback frame later starts from a clean CPU state instead of a hold left by a flick seconds ago)
+                            if (collect && g_gpuUseUpdate && g_gpuFit.counter == g_counter.load(std::memory_order_relaxed)) {
+                                sdsmUsed = false;
+                                g_sdsm.motionHold[idx] = 0;
+                                g_sdsm.lastFail[idx] = -1;
+                                g_sdsm.lastSun[idx] = 0.0f;
+                            } else {
+                                sdsmUsed = sdsmFit(idx, n, f, invL, size, nb, sideY, gc);
+                            }
                             if (spdlog::should_log(spdlog::level::debug)) {
                                 static const char* const kWhy[] = {"no-data", "old", "sun-fov", "motion", "empty"};
                                 const int lf = g_sdsm.lastFail[idx];
@@ -893,7 +915,8 @@ bool fit(const FitIn& in, Axis ext[2], int calmFrames, FitOut& out) {
     if (!b.any) return fail(FitFail::Empty);
     // the light space of the reduction -> this frame's (the origin moved with the camera)
     const float shift[2] = {in.lightT[0] - d.lightT[0], in.lightT[1] - d.lightT[1]};
-    out.margin = margin(out.dp, out.angle, in.f, 30.0f + in.driftCm + in.driftRad * in.f, 0.01f) + out.sun * kSunReach * in.f;
+    const float filterCm = in.filterTexels * (in.sphereHi[0] - in.sphereLo[0]) / static_cast<float>(std::max(in.size, 1));
+    out.margin = margin(out.dp, out.angle, in.f, in.fixedCm + in.driftCm + in.driftRad * in.f + filterCm, in.relative) + out.sun * kSunReach * in.f;
     const float lo[2] = {b.minX + shift[0] - out.margin, b.minY + shift[1] - out.margin};
     const float hi[2] = {b.maxX + shift[0] + out.margin, b.maxY + shift[1] + out.margin};
     const float need[2] = {hi[0] - lo[0], hi[1] - lo[1]};

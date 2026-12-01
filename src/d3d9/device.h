@@ -2515,6 +2515,8 @@ private:
         std::uint64_t replayed[static_cast<std::size_t>(ParkReason::Count)] = {};  // scopes emitted, by what emitted them
         std::uint64_t flushes[static_cast<std::size_t>(ParkReason::Count)] = {};   // replay calls with work, by reason
         std::uint64_t frames = 0;                                      // frames with parked scopes
+        std::uint64_t composedCaptured = 0;  // ... of them draws that carry a vertex capture (an RT observer asked for one)
+        std::uint64_t composedKind[static_cast<std::size_t>(draws::Kind::Count)] = {};  // plain (composed) draws in the cascade scopes, by draw kind (S4: why a cascade stays on the CPU matrices)
     };
     bool parkScope() const;                     // the scope that would begin now is a sun cascade's (depth-only, ShadowMap role)
     void flushParked(ParkReason why);           // ends the open scope and emits the held ones into the frame list (no-op without any)

@@ -278,6 +278,18 @@ bool Shadows::handles(d3d9::draws::Kind, d3d9::scene::Phase phase, const d3d9::d
     return settings_.enabled && phase.view == d3d9::scene::View::Main && phase.pass == d3d9::scene::Pass::ShadowMask;
 }
 
+// S4 (shadows.md 10.5): what `replace` / `drawMask` check at the first cascade draw that is already known when the same-frame fit decides (AfterDepthPrepass, before the engine's
+// mask pass): the enhanced mask is on, a valid perspective main camera, and as many cascades as cascade maps were rendered (fewer would leave the mask to the variance draw, which
+// may not follow). Not knowable then: the cascade map / depth map textures of the first draw (counted when it happens: SdsmGpu::noteMaskSkip)
+bool Shadows::maskPlanned(const d3d9::Device& device, int cascades) const {
+    if (!settings_.enabled || failed_ || cascades < 1 || cascades > static_cast<int>(cascades_.size())) return false;
+    float probe = 0.0f;
+    const auto& cam = device.camera();
+    if (!cam.valid || !viewDepthOfHardwareZ(cam.projection, 0.99f, cam.engineFar, probe)) return false;
+    const auto expected = std::clamp<std::uint32_t>(device.shadowDepthMaps(), 1u, static_cast<std::uint32_t>(cascades_.size()));
+    return static_cast<std::uint32_t>(cascades) >= expected;
+}
+
 void Shadows::replace(d3d9::Device& device, const d3d9::ReplaceQuery& q, d3d9::DrawReplacement& out) {
     out.action = d3d9::DrawReplacement::Action::Engine;
     const d3d9::Shader* ps = q.enginePs;
@@ -305,9 +317,10 @@ void Shadows::replace(d3d9::Device& device, const d3d9::ReplaceQuery& q, d3d9::D
             // take the frame over only when the pass can be drawn: a perspective main camera, the depth map, a cascade map
             float probe = 0.0f;
             const auto& cam = device.camera();
-            if (!cam.valid || !viewDepthOfHardwareZ(cam.projection, 0.99f, cam.engineFar, probe) || map == nullptr ||
-                map->isNull() || q.textures[sem[Semantic::MaskDepth].reg & 15] == nullptr) {
+            const bool camOk = cam.valid && viewDepthOfHardwareZ(cam.projection, 0.99f, cam.engineFar, probe);
+            if (!camOk || map == nullptr || map->isNull() || q.textures[sem[Semantic::MaskDepth].reg & 15] == nullptr) {
                 skipFrame_ = true;
+                if (sdsmGpu_ != nullptr) sdsmGpu_->noteMaskSkip(camOk ? 1 : 0);
                 return;
             }
         }

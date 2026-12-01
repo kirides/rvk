@@ -76,6 +76,7 @@ struct SdsmFrame {
     double time = 0.0;          // the device's seconds at that frame
     float zMin = 10.0f, zMax = 10000.0f;  // bin i covers zMin * r^i .. zMin * r^(i+1), r = (zMax / zMin)^(1 / kBins)
     float tanX = 0.0f, tanY = 0.0f;       // the projection's half extents per unit depth
+    float pixelTan = 0.0f;                // one depth pixel's footprint per unit view depth (the larger of 2 tanX / width, 2 tanY / height): the same-frame margin's sampling term
     float lightA[9]{};          // the light view's inverse (world -> light): l = w * A + t, A row-major 3x3
     float lightT[3]{};
     float pos[3]{};             // camera position and axes (inverse view rows 0..2) at the reduction
@@ -135,6 +136,9 @@ struct FitIn {
     int size = 0;                              // the cascade map's texels per side
     float sphereLo[2]{}, sphereHi[2]{};        // the minimal sphere's x / y box
     float driftCm = 0.0f, driftRad = 0.0f;     // the camera's allowed drift while the cascades are not redrawn (the throttle)
+    // the margin's constant terms: the late CPU path's 30 cm + 1 % of f; the same-frame fit (shadows.md 10.5) uses its own justified ones (enh/sdsm_fit.h)
+    float fixedCm = 30.0f, relative = 0.01f;
+    float filterTexels = 0.0f;                 // + this many texels of the sphere box (the mask filter's reach beyond the receivers)
 };
 struct FitOut {
     float lo[2]{}, hi[2]{};                    // the box's x / y

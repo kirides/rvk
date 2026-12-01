@@ -93,6 +93,8 @@ public:
     const Settings& settings() const { return settings_; }
     // the ray-traced shadows whose result the mask takes inside their range (enh/rt_shadows; null = cascades only)
     void setRtShadows(const RtShadows* rt) { rt_ = rt; }
+    // S4: the mask will certainly be drawn by this class this frame (see the definition); the same-frame fit overwrites cascades only then
+    bool maskPlanned(const d3d9::Device& device, int cascades) const;
     void setSdsmGpu(SdsmGpu* g) { sdsmGpu_ = g; }  // S3: the same-frame cascade fit's mask finalize (shadows.md 10.4)
 
     // the shadow-mask pass of the main view
