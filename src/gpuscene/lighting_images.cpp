@@ -162,7 +162,7 @@ void LightingImages::flush(d3d9::Device& dev, bool verify) {
         std::lock_guard lock(mutex_);
         flushLocked(dev, verify);
     }
-    ++frame_;
+    if (!midFrameFlush()) ++frame_;  // (not in a mid-frame flush: the frame goes on, verify.h)
 }
 
 void LightingImages::flushLocked(d3d9::Device& dev, bool verify) {

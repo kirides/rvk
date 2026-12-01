@@ -63,7 +63,7 @@ bool InstanceBuffer::create(d3d9::Device& dev) {
 }
 
 void InstanceBuffer::flush(d3d9::Device& dev, int mode) {
-    ++frame_;
+    if (!midFrameFlush()) ++frame_;  // (not in a mid-frame flush: the frame goes on, verify.h)
     if (mode <= 0) {
         if (buffer_) {
             engine::scenetable::trackFreed(false);

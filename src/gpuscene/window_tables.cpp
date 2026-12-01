@@ -118,7 +118,7 @@ bool WindowTables::fillViews(d3d9::Device& dev, d3d9::OwnedWindows& ow, const fl
 }
 
 void WindowTables::flush(d3d9::Device& dev) {
-    ++frame_;
+    if (!midFrameFlush()) ++frame_;  // (not in a mid-frame flush: the frame goes on, verify.h)
     cursor_ = 0;
     lastSlot_ = 0;
     if (!active_) return;

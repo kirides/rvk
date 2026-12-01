@@ -994,6 +994,10 @@ public:
     bool waitFrameGenPresent();
     // submits the frame's recorded commands now, waits for the GPU and starts a new command buffer (what a read-back does)
     void flushFrameAndWait();
+    // Runs right before EVERY submission (after the parked scopes are emitted): the owner's uploads that the frame's draws so far depend on and that it
+    // normally records at the present (the HAL: the gpuscene tables + the owned compaction; a mid-frame submission without them ran the owned draws with
+    // stale rows / indirect arguments: GPU page faults, 2026-12-01). The owner skips submissions it already flushed for. Engine thread; null = none.
+    void setSubmitHook(std::function<void()> fn) { submitHook_ = std::move(fn); }
     // numbers since the last call, for the 5 s log lines
     struct FrameGenReport {
         bool swapchain = false;
@@ -1310,6 +1314,8 @@ public:
         float outputFps = 0.0f;   // ... and frames shown per second (generated ones included)
     };
     const LiveFrame& liveFrame() const { return live_; }
+    void holdAfterLoss();  // the GPU device is lost: log once (+ a notice to the player), pace the frame loop (device.cpp)
+    bool lossNoticed_ = false;
     void hitchDiag(std::chrono::steady_clock::time_point now);  // WS26: RVK_HITCH_MS / RVK_FRAME_CSV (device.cpp)
     Surface* backBuffer() { return backBufferSurface_; }
     // Manual frame generation (enh/framegen.h): set from the BeforePresent pass with the interpolated frame (display size, same
@@ -2140,6 +2146,8 @@ private:
     void beginFrame(bool continuation = false);  // continuation: the same frame after a mid-frame submit (GameDevice::beginFrame)
     // ends the open scope and submits the frame's work; `presenting`: the frame ends in a present blit (the GPU timestamp label)
     void submitFrame(bool presenting);
+    std::function<void()> submitHook_;
+    bool inSubmitHook_ = false;
     void processReleases();
     bool prepareTextures();
     void endRendering();

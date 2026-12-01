@@ -138,7 +138,7 @@ bool ObjectTable::worldRowsAt(std::uint64_t baseBits, float world[12]) const {
 
 void ObjectTable::flush(d3d9::Device& dev) {
     if (!active_) {
-        ++frame_;
+        if (!midFrameFlush()) ++frame_;  // (not in a mid-frame flush: the frame goes on, verify.h)
         return;
     }
     if (!created_ && !gpuFailed_) {
@@ -189,7 +189,7 @@ void ObjectTable::flush(d3d9::Device& dev) {
         table_.collect(dev.game(), "object table");
     }
     report(dev);
-    ++frame_;
+    if (!midFrameFlush()) ++frame_;  // (not in a mid-frame flush: the frame goes on, verify.h)
 }
 
 rhi::GpuRef ObjectTable::prevOf(rhi::GpuRef base) const {

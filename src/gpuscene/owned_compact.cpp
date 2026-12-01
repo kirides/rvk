@@ -174,6 +174,20 @@ void OwnedCompact::flush(d3d9::Device& dev) {
     rhi::GameDevice& game = dev.game();
     SlotState& s = slots_[game.frameSlot() % rhi::kFramesInFlight];
     collect(dev);
+    // jobs of an earlier frame value that were never dispatched: their indirect draws were SUBMITTED without this compaction (they read the slot's arguments /
+    // counts of an older frame: the 2026-12-01 page faults). Only a submission that bypassed the tables' flush leaves them (d3d9::Device's submit hook flushes
+    // before every submission): counted + logged, dropped (they must not be dispatched into a later submission either)
+    for (SlotState& o : slots_) {
+        if (o.jobs.empty() || o.frameSeen == ~0ull || o.frameSeen >= game.frameValue()) continue;
+        stats_.unflushedJobs += o.jobs.size();
+        if (unflushedLogged_++ < 8) {
+            spdlog::error("native: owned compaction: {} jobs of frame value {} were submitted without their compaction (now {}): a submission skipped the tables' flush", o.jobs.size(), o.frameSeen,
+                          game.frameValue());
+        }
+        o.jobs.clear();
+        o.items = o.buckets = 0;
+        o.frameSeen = ~0ull;
+    }
     if (s.frameSeen == game.frameValue() && !s.jobs.empty() && s.buffer && pipeline_ && pipeline_->pipe) {
         for (Job& j : s.jobs) {
             for (CullItem& ci : j.culls) dev.cullCheckFinish(ci);  // (check frames: the exact verdicts from the end-of-frame twins)
@@ -387,10 +401,10 @@ void OwnedCompact::report() {
     const Stats& s = stats_;
     const Stats& l = last_;
     spdlog::info("native: owned compaction (5 s): {} frames, {} flushes ({} items, {} buckets, {} dispatches); CPU fallbacks: frame full {}, not ready {}, record args differ from the draw {}; per-frame peak {} of {} argument records, {} of {} counts; "
-                 "checks {} ({} buckets, {} records compared) DIFFERING {} (counts {}), skipped {}; {} KiB GPU",
+                 "checks {} ({} buckets, {} records compared) DIFFERING {} (counts {}), skipped {}; submitted WITHOUT compaction {} jobs; {} KiB GPU",
                  s.frames - l.frames, s.flushes - l.flushes, s.items - l.items, s.buckets - l.buckets, s.dispatches - l.dispatches, s.cpuFull - l.cpuFull, s.cpuNotReady - l.cpuNotReady,
                  s.argsMismatch - l.argsMismatch, s.peakItems, kMaxItems, s.peakBuckets, kMaxBuckets, s.checks - l.checks, s.checkedBuckets - l.checkedBuckets, s.checkedRecords - l.checkedRecords, s.differing - l.differing,
-                 s.countDiffering - l.countDiffering, s.skipped - l.skipped, bytes() / 1024);
+                 s.countDiffering - l.countDiffering, s.skipped - l.skipped, s.unflushedJobs - l.unflushedJobs, bytes() / 1024);
     if (s.cullItems != 0 || s.cullChecked != 0) {
         const auto pct = [](std::uint64_t a, std::uint64_t b) { return b != 0 ? 100.0 * static_cast<double>(a) / static_cast<double>(b) : 0.0; };
         static const char* kKind[4] = {"main z", "main solid", "other", "cascades"};

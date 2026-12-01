@@ -46,8 +46,38 @@ inline void setVerifyInterval(int interval) {
 // RVK_TABLE_VERIFY_ALL, RVK_F2C4C_CHECK, RVK_BB_CHECK still override their own stage). Never "every frame", never a division by zero.
 inline bool checksOff() { return detail::g_checksOff; }
 
-// the stages' own cadences (240 / 60 / 30 / 10 frames ...) keep their period while checks are on; off = never
-inline bool periodic(std::uint64_t frame, std::uint64_t every) { return !detail::g_checksOff && every != 0 && frame % every == 0; }
+// A flush of the tables INSIDE a frame (before a submission the present did not make: Device::flushFrameAndWait, e.g. the savegame thumbnail's
+// GetRenderTargetData when the ESC menu opens). The frame's draws recorded so far read this frame's table rows / lighting images / compaction
+// arguments, which are recorded into the upload list at the present: without this flush the submission ran them before their uploads (stale rows,
+// never-written indirect arguments = GPU page faults, 2026-12-01). While it runs the tables only upload: no frame counter moves, no idle sweep is due,
+// no periodic verification (periodic() is false), nothing per frame is reset (the frame goes on after the submission).
+namespace detail {
+inline bool g_midFrame = false;
+}
+inline bool midFrameFlush() { return detail::g_midFrame; }
+struct MidFrameFlushScope {
+    MidFrameFlushScope() : was_(detail::g_midFrame) { detail::g_midFrame = true; }
+    ~MidFrameFlushScope() { detail::g_midFrame = was_; }
+    MidFrameFlushScope(const MidFrameFlushScope&) = delete;
+    MidFrameFlushScope& operator=(const MidFrameFlushScope&) = delete;
+
+private:
+    bool was_;
+};
+
+// Which submission still needs the tables' flush: the present flushes them first (HalDevice::SwapScreen) and marks the frame value; any submission of a
+// value that was not flushed (a mid-frame submit) flushes them before it goes (d3d9::Device's submit hook). A value is flushed at most once by the hook.
+class SubmitFlushGate {
+public:
+    bool due(std::uint64_t frameValue) const { return frameValue != flushed_; }
+    void mark(std::uint64_t frameValue) { flushed_ = frameValue; }
+
+private:
+    std::uint64_t flushed_ = 0;
+};
+
+// the stages' own cadences (240 / 60 / 30 / 10 frames ...) keep their period while checks are on; off = never (and never in a mid-frame flush)
+inline bool periodic(std::uint64_t frame, std::uint64_t every) { return !detail::g_checksOff && !detail::g_midFrame && every != 0 && frame % every == 0; }
 
 // called once per present for the NEXT frame's number (the owned path's check kind uses the same frame number: sc::leanFrameKind(frame, interval))
 inline void setVerifyFrame(std::uint64_t nextFrame) { detail::g_verifyFrame = detail::verifyAllEnv() || (!detail::g_checksOff && nextFrame % detail::g_verifyInterval == 0); }

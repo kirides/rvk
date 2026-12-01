@@ -94,7 +94,7 @@ bool RowTable::worldRowsAt(std::uint64_t baseBits, float world[12]) const {
 }
 
 void RowTable::flush(d3d9::Device& dev) {
-    ++frame_;
+    if (!midFrameFlush()) ++frame_;  // (not in a mid-frame flush: the frame goes on, verify.h)
     if (!active_) return;
     if (!created_ && !failed_) {
         created_ = true;

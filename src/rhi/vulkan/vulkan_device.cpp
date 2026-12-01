@@ -563,6 +563,11 @@ public:
 
     const DeviceCaps& caps() const override { return caps_; }
     std::uint32_t validationErrors() const override { return ctx_.validationErrors(); }
+    bool deviceLost() const override { return ctx_.lost(); }
+    bool simulateDeviceLoss() override {  // the lost state without a real loss: queue operations fail at once (no driver call), the frame loop holds
+        ctx_.simulateLost();
+        return true;
+    }
 
     // ---- GameDevice (rhi/game_device.h) ----
     std::uint32_t refShift() const override { return 0; }  // a GpuRef is the buffer device address

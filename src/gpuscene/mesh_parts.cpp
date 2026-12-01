@@ -304,7 +304,7 @@ void MeshPartTable::checkDraw(d3d9::Device& dev, const DrawGeometry& desc, const
 }
 
 void MeshPartTable::flush(d3d9::Device& dev, bool verify) {
-    ++frame_;
+    if (!midFrameFlush()) ++frame_;  // (not in a mid-frame flush: the frame goes on, verify.h)
     if (!active_) return;
     const std::lock_guard lock(mutex_);
     if (used_ == 0) return;

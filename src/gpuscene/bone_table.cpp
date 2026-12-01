@@ -202,7 +202,7 @@ const BoneRecord* BoneTable::image(const BoneKey& key) const {
 
 void BoneTable::flush(d3d9::Device& dev) {
     if (!active_) {
-        ++frame_;
+        if (!midFrameFlush()) ++frame_;  // (not in a mid-frame flush: the frame goes on, verify.h)
         return;
     }
     if (!created_ && !gpuFailed_) {
@@ -223,7 +223,7 @@ void BoneTable::flush(d3d9::Device& dev) {
             if (history_) {
                 // (the uploads go out next flush)
                 report(dev);
-                ++frame_;
+                if (!midFrameFlush()) ++frame_;  // (not in a mid-frame flush: the frame goes on, verify.h)
                 return;
             }
         }
@@ -252,7 +252,7 @@ void BoneTable::flush(d3d9::Device& dev) {
         table_.collect(dev.game(), "bone table");
     }
     report(dev);
-    ++frame_;
+    if (!midFrameFlush()) ++frame_;  // (not in a mid-frame flush: the frame goes on, verify.h)
 }
 
 void BoneTable::report(d3d9::Device& dev) {

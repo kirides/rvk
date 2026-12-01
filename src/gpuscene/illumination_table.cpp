@@ -555,7 +555,7 @@ bool IllumTable::compose(std::uint32_t slot, const ComposeParams& p, float L[24]
 }
 
 void IllumTable::flush(d3d9::Device& dev, bool verify) {
-    ++frame_;
+    if (!midFrameFlush()) ++frame_;  // (not in a mid-frame flush: the frame goes on, verify.h)
     if (!active_) return;
     std::lock_guard lock(mutex_);
     if (illumUsed_ == 0 && setUsed_ == 0) return;

@@ -615,6 +615,29 @@ Device::FrameGenReport Device::takeFrameGenReport() {
     return r;
 }
 
+// The device is lost: the first frame logs it and tells the player (a message box on its own thread, only when the game window is in front: a test run in the
+// background shows nothing; RVK_NO_LOSS_DIALOG=1 never); every frame sleeps ~16 ms so the engine thread does not spin on dropped frames. The engine goes on running
+// (its window can be closed as usual); nothing is drawn any more.
+void Device::holdAfterLoss() {
+    if (!lossNoticed_) {
+        lossNoticed_ = true;
+        spdlog::error("gpu: the device is lost: rendering is stopped (frames are dropped, nothing is submitted any more); see the report and the dump above, close the game");
+        const HWND window = options_.window;
+        DWORD pid = 0;
+        if (window != nullptr) GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+        const bool inFront = window != nullptr && pid == GetCurrentProcessId();
+        if (inFront && GetEnvironmentVariableA("RVK_NO_LOSS_DIALOG", nullptr, 0) == 0) {
+            std::thread([] {
+                MessageBoxW(nullptr,
+                            L"The graphics device was lost (a GPU error or driver reset), so the game can not draw any more.\n\n"
+                            L"Please close the game. Details are in bin\\rvk\\rvk.log and bin\\rvk\\dumps (please attach them to a bug report).",
+                            L"Risen Enhanced Graphics", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+            }).detach();
+        }
+    }
+    Sleep(16);
+}
+
 void Device::flushFrameAndWait() {
     RVK_ZONE("Device::flushFrameAndWait");
     endRendering();
@@ -1139,6 +1162,12 @@ void Device::submitFrame(bool presenting) {
     RVK_ZONE("Device::submitFrame");
     endRendering();
     flushParked(ParkReason::Submit);  // (a frame without an AfterDepthPrepass, a mid-frame flush, a menu / loading frame)
+    if (submitHook_ && !inSubmitHook_) {
+        // (the present already flushed its tables; a mid-frame submission, e.g. the savegame thumbnail's read-back, gets them here: setSubmitHook)
+        inSubmitHook_ = true;
+        submitHook_();
+        inSubmitHook_ = false;
+    }
     regionsClose();  // a submission's command buffer must not end with labels open
     const auto t0 = std::chrono::steady_clock::now();
     game_->submitFrame(presenting ? "present blit + barriers since the last pass" : "copies + barriers since the last pass (flush)");
@@ -1537,6 +1566,14 @@ void Device::present() {
     stats_.draws = 0;
     stats_.renderPasses = 0;
     stats_.drawsSkipped = 0;
+    if (game_->deviceLost()) {
+        // the GPU is gone (Vulkan VK_ERROR_DEVICE_LOST / D3D12 removed): nothing reaches the driver any more (Context::lost), the frame's work is dropped, no swapchain
+        // is re-created and no error is logged per frame; the loop only paces itself (before: ~1250 failing frames in 30 s, 2026-12-01)
+        holdAfterLoss();
+        submitFrame(false);
+        beginFrame();
+        return;
+    }
     if (options_.offscreen || !pres().valid()) {
         submitFrame(false);
         beginFrame();

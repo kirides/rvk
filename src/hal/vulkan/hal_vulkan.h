@@ -18,6 +18,7 @@
 #include "core/config.h"
 #include "d3d9/device.h"
 #include "d3d9/ffshader.h"
+#include "gpuscene/verify.h"
 #include "enh/debug_view.h"
 #include "enh/picture_check.h"
 #include "enh/depth_z.h"
@@ -610,6 +611,11 @@ private:
     void updateLogFrame();
     // the menu frame rate limit and the unpaced loading screen (engine/menu_state.h), each present
     void updateMenuPacing();
+    // the gpuscene tables' uploads + the owned compaction, into the upload list of the submission being recorded: first thing at the present, and from
+    // d3d9::Device's submit hook before a mid-frame submission that the present did not flush for (midFrame: upload only, gpuscene/verify.h)
+    void flushGpuTables(bool midFrame);
+    gpuscene::SubmitFlushGate tableGate_;
+    std::uint64_t midFrameTableFlushes_ = 0;
     int menuState_ = -1;  // engine::menu::State of the last present (-1 = none yet), for the change log
     Options options_;
     bool engineVsync_ = true;  // the game's own vsync option (start parameters / ToggleNewMode)

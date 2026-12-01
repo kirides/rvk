@@ -4,7 +4,9 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -148,6 +150,14 @@ public:
     // The first VK_ERROR_DEVICE_LOST of a queue operation: logs VK_EXT_device_fault's report (description, faulting addresses,
     // vendor infos; the vendor binary goes to bin\rvk\devicefault.bin) once; later calls do nothing. `where` names the operation.
     void reportDeviceLost(const char* where);
+    // true from the first VK_ERROR_DEVICE_LOST on: every queue operation then fails at once without calling the driver (no log, no work), the frame loop pauses
+    // (d3d9::Device::present). simulateLost() = the same state without a real loss (tests: rvk_rhitest --device-lost, rvk_d3d9test "device loss hold")
+    bool lost() const { return lost_.load(std::memory_order_acquire); }
+    void simulateLost() { lost_.store(true, std::memory_order_release); }
+    // VK_EXT_device_address_binding_report (RVK_ADDR_REPORT=1; AMD has it): every GPU address range bound / unbound is kept (live ranges + the last 16384 unbinds),
+    // reportDeviceLost names the object a faulting address belongs to (or the one that was freed there, and how many events ago). Off = nothing exists.
+    void noteAddressBinding(bool bind, std::uint64_t base, std::uint64_t size, std::uint32_t objectType, std::uint64_t handle, const char* name, bool internalObject);
+    std::string describeAddress(std::uint64_t address) const;
     // called by reportDeviceLost after the fault report: its text is logged too (the crash markers' unfinished regions)
     void setLostReporter(std::function<std::string()> fn) { lostReporter_ = std::move(fn); }
 
@@ -169,6 +179,17 @@ private:
 
     VkInstance instance_ = VK_NULL_HANDLE;
     VkDebugUtilsMessengerEXT messenger_ = VK_NULL_HANDLE;
+    VkDebugUtilsMessengerEXT addrMessenger_ = VK_NULL_HANDLE;  // the address binding reports (RVK_ADDR_REPORT=1)
+    struct AddrRange {
+        std::uint64_t size = 0, handle = 0, seq = 0, freedSeq = 0;
+        std::uint32_t type = 0;
+        bool internal = false;
+        std::string name;
+    };
+    mutable std::mutex addrMutex_;
+    std::map<std::uint64_t, AddrRange> addrLive_;               // base -> range
+    std::deque<std::pair<std::uint64_t, AddrRange>> addrFreed_;  // (base, range) of the last unbinds
+    std::uint64_t addrSeq_ = 0;
     VkPhysicalDevice physical_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
     VkQueue queue_ = VK_NULL_HANDLE;
@@ -190,6 +211,7 @@ private:
     std::mutex queueMutex_;
     std::atomic<std::uint32_t> validationErrors_{0};
     std::atomic<bool> lostReported_{false};
+    std::atomic<bool> lost_{false};
     std::function<std::string()> lostReporter_;
 };
 

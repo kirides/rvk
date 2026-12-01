@@ -149,7 +149,7 @@ bool DrawRecordTable::write(std::uint32_t slot, const shader::abi::DrawRecord& r
 }
 
 void DrawRecordTable::flush(d3d9::Device& dev) {
-    ++frame_;
+    if (!midFrameFlush()) ++frame_;  // (not in a mid-frame flush: the frame goes on, verify.h)
     while (!pending_.empty() && pending_.front().dueFrame <= frame_) {
         free_.push_back(pending_.front().slot);
         pending_.pop_front();

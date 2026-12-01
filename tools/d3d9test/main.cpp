@@ -6748,6 +6748,51 @@ void testFlushKeepsFrameMemory(Fixture& f) {
     // (rb: its copy completed in the flush above)
 }
 
+// 2026-12-01 (device loss of the user's Full run): after a lost device the frame loop holds. Context::simulateLost() leaves the state a real VK_ERROR_DEVICE_LOST
+// leaves: queue operations fail at once without reaching the driver, Device::present drops the frame (holdAfterLoss: one log line, ~16 ms pacing, no swapchain
+// re-creation), a flushing read-back returns. Nothing may hang, log an error per frame, or raise a validation error (before: ~1250 failing frames in 30 s of a session,
+// every frame "vkAcquireNextImageKHR / vkQueueSubmit2 / vkCreateSwapchainKHR: VK_ERROR_DEVICE_LOST"). Vulkan only (D3D12's simulateDeviceLoss is a real RemoveDevice).
+void testDeviceLossHold(Fixture& f) {
+    Device& dev = f.dev;
+    rhi::GameDevice& g = dev.game();
+    const auto check = [&](bool ok, const char* what) {
+        if (!ok) {
+            std::printf("  FAIL device loss hold: %s\n", what);
+            ++g_failures;
+        }
+    };
+    if (g.caps().backend != rhi::Backend::Vulkan) {
+        std::printf("  device loss hold: Vulkan only (skipped)\n");
+        return;
+    }
+    f.reset();
+    dev.present();
+    const std::uint32_t errors0 = g.validationErrors();
+    check(!g.deviceLost(), "device alive before");
+    const auto sink = std::make_shared<ErrorCountSink>();
+    spdlog::default_logger()->sinks().push_back(sink);
+    check(g.simulateDeviceLoss(), "the simulated loss is accepted");
+    check(g.deviceLost(), "the device reports lost");
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto q = quad(-1, -1, 0.5f, 0.5f, 0.5f, 0xFFE04010);
+    for (int i = 0; i < 30; ++i) {
+        dev.clear(CLEAR_TARGET | CLEAR_ZBUFFER, 0xFF102030, 1.0f, 0);
+        dev.drawPrimitiveUP(PT_TRIANGLELIST, 2, q.data(), sizeof(Vertex));
+        dev.present();
+    }
+    std::vector<std::uint8_t> px;
+    std::uint32_t w = 0, h = 0;
+    (void)dev.readBackBuffer(px, w, h);  // (a flushing read-back: submit + wait + begin: must return)
+    dev.present();
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    spdlog::default_logger()->sinks().pop_back();
+    check(ms < 5000.0, "30 frames after the loss did not hang");
+    check(sink->errors <= 1, "more than the one notice (holdAfterLoss) was logged as an error after the loss");
+    check(g.validationErrors() == errors0, "a validation error was raised after the loss");
+    std::printf("  device loss hold: 30 frames + a read-back after the loss in %.0f ms, %u error line(s) logged, %u validation error(s)\n", ms, sink->errors.load(),
+                g.validationErrors() - errors0);
+}
+
 // 14.40: the in-frame read (the engine snapshot's / the captures' path: the copy recorded into the frame's list, read after its submission) returns the same
 // bytes as the flushing read-back (readBackBuffer), and an image read (armImageRead) the same as readImageLevel
 void testInFrameRead(Fixture& f) {
@@ -6855,6 +6900,7 @@ int main(int argc, char** argv) {
         {"uploadRows slices (WS27)", testUploadRows},
         {"scene draws (indirect)", testSceneDraws}, {"owned replay (records)", testOwnedReplay}, {"owned replay v2 (view table)", testOwnedReplayV2}, {"owned persistent (F2c-4a)", testOwnedPersistent}, {"owned pull (S-4)", testOwnedPull}, {"clusters (F5-1)", testClusters}, {"cluster cull (F5-2)", testClusterCull}, {"owned trees (F4-3)", testOwnedTrees}, {"owned vegetation (F7-2)", testOwnedVegetation}, {"owned windows (VS 1 / 2)", testOwnedWindows}, {"bone table (F6-1)", testBoneTable}, {"instance rows (F2f)", testInstanceRows}, {"bone motion (14.13)", testBoneMotion}, {"rigid motion (14.15 b)", testRigidMotion}, {"tree motion (14.42)", testTreeMotion}, {"list motion (14.26)", testListMotion}, {"owned submit (F4-1)", testOwnedSubmit}, {"fvf vertex buffer", testFvf}, {"cube map face lock", testCubeLock}, {"load surface from surface", testLoadSurfaceFromSurface},
         {"flush keeps frame memory (14.40)", testFlushKeepsFrameMemory}, {"in-frame read (14.40)", testInFrameRead},
+        {"device loss hold (2026-12-01)", testDeviceLossHold},
         {"teardown with captures", testTeardownWithCaptures},  // (keep last: the device is destroyed right after it)
     };
     for (const auto& [name, fn] : cases) {

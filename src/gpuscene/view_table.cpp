@@ -161,8 +161,10 @@ bool ViewTable::fillWindows(std::uint32_t slot, d3d9::OwnedWindows& ow) const {
 }
 
 void ViewTable::flush(d3d9::Device& dev) {
-    ++frame_;
-    dynCursor_ = shader::abi::kViewSlotDynamicFirst;
+    if (!midFrameFlush()) {  // (a mid-frame flush only uploads: the frame's slots and dynamic cursor stay, verify.h)
+        ++frame_;
+        dynCursor_ = shader::abi::kViewSlotDynamicFirst;
+    }
     if (!active_) return;
     if (!table_.ready()) ensure(dev);
     if (table_.ready()) {
