@@ -430,7 +430,7 @@ void ClusterStore::drain(d3d9::Device& dev) {
 }
 
 void ClusterStore::flush(d3d9::Device& dev) {
-    ++frame_;
+    if (!midFrameFlush()) ++frame_;  // (not in a mid-frame flush: the frame goes on, verify.h)
     drain(dev);
     rhi::GameDevice& game = dev.game();
     // finished read-backs

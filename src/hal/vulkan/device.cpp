@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <format>
+#include <optional>
 #include <string>
 
 #include <spdlog/spdlog.h>
@@ -492,6 +493,7 @@ HalDevice::~HalDevice() {
     // the process-wide GPU scene tables (static / leaked singletons) hold buffers and pipelines of the device: released before it (cluster store's worker included);
     // left alive they were leaked at vkDestroyDevice and the static ones' destructors at process exit retired them through the freed backend
     const auto enhT1 = std::chrono::steady_clock::now();
+    dev_.setSubmitHook(nullptr);  // (the tables go now: a teardown submission must not flush them)
     gpuscene::releaseGpuObjects(dev_);
     snapshots_.clear();  // (14.40's in-frame snapshot reads hold read-back buffers of the device: as members they outlived it, D3D12 `waitIdle after the queue / fence were released`)
     dev_.destroy();
@@ -562,6 +564,8 @@ bool HalDevice::create(const Options& options, const eCAPIDevice::eSAPIStartPara
     if (!dev_.create(o)) {
         return false;
     }
+    // every submission the present did not flush the gpuscene tables for gets them first (a mid-frame read-back: flushGpuTables)
+    dev_.setSubmitHook([this] { flushGpuTables(true); });
     // fullscreen: a borderless window over the monitor, or exclusive fullscreen with vulkan.fullscreen = exclusive
     // (engine/window_mode.h)
     window_ = p.window;
@@ -1935,29 +1939,13 @@ bEResult HalDevice::SwapScreen(HWND__*, bCRect const*, bCRect const*) {
     // flush FIRST at the present: everything below may submit mid-frame (the captures' back-buffer read-back, frame generation's BeforePresent pass /
     // context drop on a swapchain change, a window resize), and a table upload recorded after such a submission lands behind the draws that read it
     // (stale rows / indirect args: GPU page fault, frame-ownership.md 7.35).
+    // The same holds for a submission DURING the frame's draws (the savegame thumbnail's GetRenderTargetData when the ESC menu opens, texture restores,
+    // frame generation's context drop): d3d9::Device's submit hook flushes the tables into that submission first (flushGpuTables(true), 2026-12-01).
     engine::scenetable::onPresent();
     native::f10::onPresent();
     native::f10req::onPresent();
     native::f10x::onPresent();
-    {
-        gpuscene::instances().flush(dev_, frozen::kGpuScene >= 2 ? frozen::kGpuScene : 0);
-        gpuscene::illumtable().flush(dev_, true);
-        gpuscene::lightingimages().flush(dev_, true);  // after the illumination table's flush: the compose pass reads this frame's records (frame-ownership.md 7.9)
-        gpuscene::meshparts().flush(dev_, true);
-        gpuscene::materialtable().flush(dev_, true);
-        gpuscene::windowtables().flush(dev_);
-        gpuscene::viewtable().flush(dev_);
-        gpuscene::drawrecords().flush(dev_);
-        gpuscene::clusterstore().flush(dev_);  // F5-1 (before the compaction: F5-2's cull reads the cluster table and the object table's rows)
-        gpuscene::objecttable().flush(dev_);
-        gpuscene::rowtable().flush(dev_);  // F2f (frame-ownership.md 14.19): the owned instance-list draws' window 2 images
-        gpuscene::bonetable().flush(dev_);  // F6-1: the owned actors' bone images (before the frame's draws, with the other tables)
-        dev_.treeMotionFrame();         // 14.42: tree / grass wind motion (compare readback, the 5 s line)
-        dev_.boneMotionFrame();         // 14.13: bone-history motion (compare readback, the 5 s line)
-        dev_.captureCensusFrame();      // 14.15: the vertex-capture census (`native: captures (5 s)`)
-        gpuscene::ownedcompact().flush(dev_);  // F2c-4c: after the record table's upload (same list, barrier between)
-        gpuscene::bbtable().flush(dev_);
-    }
+    flushGpuTables(false);
     if (overlay_) {
         overlay_->onPresent(frame);
         // [debug] overlay_in_screenshots: into the back buffer, before the captures read it
@@ -2044,6 +2032,44 @@ void HalDevice::updateMenuPacing() {
                      : dev_.menuCap() > 0.0                   ? std::format("frame rate limit {} fps", dev_.menuCap())
                                                               : std::string("no menu limit"));
     }
+}
+
+// The gpuscene tables' uploads (rows the owned draws index, the lighting images' compose pass, the owned draws' compaction = their indirect arguments and
+// counts) go into the upload list of the submission being recorded, which runs before that submission's draws. At the present (midFrame false) every table
+// flushes once per frame (frame counters, idle sweeps, verification, the motion / capture statistics). A submission before the present (Device's submit
+// hook, midFrame true) must carry the uploads for the draws recorded so far: before 2026-12-01 it did not, and the owned draws of the first part of the
+// frame read the compaction buffer's arguments / counts of two submissions back and table rows not uploaded yet: GPU page faults at invalid addresses,
+// 1 in ~10-25 ESC-menu openings (the thumbnail's read-back), mostly in the first second after a load. Mid-frame: upload only (gpuscene/verify.h).
+void HalDevice::flushGpuTables(bool midFrame) {
+    const std::uint64_t value = dev_.frameValue();
+    if (midFrame && !tableGate_.due(value)) return;  // (the present flushed this submission's tables already)
+    std::optional<gpuscene::MidFrameFlushScope> scope;
+    if (midFrame) {
+        scope.emplace();
+        if (midFrameTableFlushes_++ < 8) {
+            spdlog::info("hal: mid-frame submission at present {} (frame value {}): the gpuscene tables and the owned compaction are flushed into it first", dev_.stats().frames + 1, value);
+        }
+    }
+    gpuscene::instances().flush(dev_, frozen::kGpuScene >= 2 ? frozen::kGpuScene : 0);
+    gpuscene::illumtable().flush(dev_, !midFrame);
+    gpuscene::lightingimages().flush(dev_, !midFrame);  // after the illumination table's flush: the compose pass reads this frame's records (frame-ownership.md 7.9)
+    gpuscene::meshparts().flush(dev_, !midFrame);
+    gpuscene::materialtable().flush(dev_, !midFrame);
+    gpuscene::windowtables().flush(dev_);
+    gpuscene::viewtable().flush(dev_);
+    gpuscene::drawrecords().flush(dev_);
+    gpuscene::clusterstore().flush(dev_);  // F5-1 (before the compaction: F5-2's cull reads the cluster table and the object table's rows)
+    gpuscene::objecttable().flush(dev_);
+    gpuscene::rowtable().flush(dev_);  // F2f (frame-ownership.md 14.19): the owned instance-list draws' window 2 images
+    gpuscene::bonetable().flush(dev_);  // F6-1: the owned actors' bone images (before the frame's draws, with the other tables)
+    if (!midFrame) {
+        dev_.treeMotionFrame();     // 14.42: tree / grass wind motion (compare readback, the 5 s line)
+        dev_.boneMotionFrame();     // 14.13: bone-history motion (compare readback, the 5 s line)
+        dev_.captureCensusFrame();  // 14.15: the vertex-capture census (`native: captures (5 s)`)
+    }
+    gpuscene::ownedcompact().flush(dev_);  // F2c-4c: after the record table's upload (same list, barrier between)
+    gpuscene::bbtable().flush(dev_);
+    tableGate_.mark(value);
 }
 
 // The last presented frame's phase sequence and main camera (docs/research/frame-phases.md), every 5 s and for -LogFrame

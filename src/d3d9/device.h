@@ -994,6 +994,10 @@ public:
     bool waitFrameGenPresent();
     // submits the frame's recorded commands now, waits for the GPU and starts a new command buffer (what a read-back does)
     void flushFrameAndWait();
+    // Runs right before EVERY submission (after the parked scopes are emitted): the owner's uploads that the frame's draws so far depend on and that it
+    // normally records at the present (the HAL: the gpuscene tables + the owned compaction; a mid-frame submission without them ran the owned draws with
+    // stale rows / indirect arguments: GPU page faults, 2026-12-01). The owner skips submissions it already flushed for. Engine thread; null = none.
+    void setSubmitHook(std::function<void()> fn) { submitHook_ = std::move(fn); }
     // numbers since the last call, for the 5 s log lines
     struct FrameGenReport {
         bool swapchain = false;
@@ -2142,6 +2146,8 @@ private:
     void beginFrame(bool continuation = false);  // continuation: the same frame after a mid-frame submit (GameDevice::beginFrame)
     // ends the open scope and submits the frame's work; `presenting`: the frame ends in a present blit (the GPU timestamp label)
     void submitFrame(bool presenting);
+    std::function<void()> submitHook_;
+    bool inSubmitHook_ = false;
     void processReleases();
     bool prepareTextures();
     void endRendering();

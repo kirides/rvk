@@ -294,3 +294,38 @@ TEST(table_verify_frames_follow_the_check_interval) {
     setVerifyInterval(10);
     detail::g_verifyFrame = true;  // (the start-up state: the frames before the first present verify)
 }
+
+// 2026-12-01 (Full-mode device loss on ESC): a submission during the frame's draws (the savegame thumbnail's read-back) must carry the tables' uploads and
+// the owned compaction (HalDevice::flushGpuTables through Device's submit hook). The gate says which submissions still need them; inside the mid-frame
+// flush nothing periodic runs (no verification read-back), and the scope nests / restores.
+TEST(gpuscene_mid_frame_flush_gate) {
+    SubmitFlushGate gate;
+    // a frame: draws at value 41, the thumbnail's read-back submits 41 mid-frame -> due (the present has not flushed yet)
+    CHECK(gate.due(41));
+    gate.mark(41);
+    CHECK(!gate.due(41));  // (a second submission of the same value, e.g. after the hook ran: not again)
+    // the frame continues as value 42; the present flushes the tables (marks 42), then its own submission of 42 needs nothing more
+    CHECK(gate.due(42));
+    gate.mark(42);
+    CHECK(!gate.due(42));
+    // a read-back at the present AFTER the tables' flush (captures, frame generation's context drop) submits 42: nothing due; the continuation is 43,
+    // whose present submission gets a (cheap) mid-frame flush
+    CHECK(gate.due(43));
+
+    setVerifyInterval(10);
+    CHECK(periodic(240, 240));
+    CHECK(!midFrameFlush());
+    {
+        MidFrameFlushScope s;
+        CHECK(midFrameFlush());
+        CHECK(!periodic(240, 240));  // (no verification / read-back inside a mid-frame flush)
+        {
+            MidFrameFlushScope inner;
+            CHECK(midFrameFlush());
+        }
+        CHECK(midFrameFlush());
+    }
+    CHECK(!midFrameFlush());
+    CHECK(periodic(240, 240));
+    detail::g_verifyFrame = true;
+}

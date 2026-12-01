@@ -1162,6 +1162,12 @@ void Device::submitFrame(bool presenting) {
     RVK_ZONE("Device::submitFrame");
     endRendering();
     flushParked(ParkReason::Submit);  // (a frame without an AfterDepthPrepass, a mid-frame flush, a menu / loading frame)
+    if (submitHook_ && !inSubmitHook_) {
+        // (the present already flushed its tables; a mid-frame submission, e.g. the savegame thumbnail's read-back, gets them here: setSubmitHook)
+        inSubmitHook_ = true;
+        submitHook_();
+        inSubmitHook_ = false;
+    }
     regionsClose();  // a submission's command buffer must not end with labels open
     const auto t0 = std::chrono::steady_clock::now();
     game_->submitFrame(presenting ? "present blit + barriers since the last pass" : "copies + barriers since the last pass (flush)");
