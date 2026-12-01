@@ -1345,10 +1345,16 @@ void testSdsmFit(Harness& h) {
 
     std::vector<float> flat;  // for the backend cross check
     std::uint32_t cpuState[32] = {};
-    for (int run = 0; run < 3; ++run) {
+    for (int run = 0; run < 4; ++run) {
         sf::Job j = job;
-        if (run == 2) j.c[3].slice[3] = 1.0f;  // (the near slice 1 .. 100 sees no pixel: the sphere's box, fail "empty")
-        j.head[1] = run == 0 ? sf::kJobReset : run == 1 ? 0u : sf::kJobStateFromJob;
+        if (run >= 2) j.c[3].slice[3] = 1.0f;  // (the near slice 1 .. 100 sees no pixel: the sphere's box, fail "empty")
+        j.head[1] = run == 0 ? sf::kJobReset : run == 1 ? 0u : run == 2 ? sf::kJobStateFromJob : (sf::kJobStateFromJob | sf::kJobMargin);
+        if (run == 3) {
+            // S4: the same-frame margin's constant terms from the job (sampling stride + jitter, filter texels, floor), and a pose with no motion
+            j.curAxes[0][3] = sf::kSameFixedCm;
+            j.curAxes[1][3] = sf::sameRelative(2.0f / 1600.0f, 2);
+            j.curAxes[2][3] = sf::kSameFilterTexels;
+        }
         std::memcpy(jobBuf->map(), &j, sizeof j);
         enh::SdsmFitPush push{};
         const auto jr = jobBuf->shaderRef(0), br = binsBuf->shaderRef(0), sr = state->shaderRefRw(0), rr = result->shaderRefRw(0), tr = tableBuf->shaderRef(0), cr = copy->shaderRefRw(0);

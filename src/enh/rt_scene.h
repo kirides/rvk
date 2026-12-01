@@ -523,6 +523,8 @@ private:
     bool treePreActive() const;
     void observeTreePre(d3d9::Device& dev, const d3d9::ReplaceQuery& q);
     float preWind_[64] = {};
+    float cascWind_[64] = {};                          // S4: the wind constants of the frame's last cascade tree job
+    std::uint64_t cascWindFrame_ = ~0ull;
     std::uint64_t preWindFrame_ = ~0ull;
     // the compute's verdict on a draw's declaration (cached by declaration id x op class)
     struct TreeLayoutEntry {
@@ -542,7 +544,7 @@ private:
     std::uint32_t passId3_ = 0;
     struct TreeWindStats {
         std::uint64_t jobs = 0, vertices = 0, dispatches = 0, owned = 0, composed = 0, compareJobs = 0, refused = 0, ringFull = 0, dropped = 0;
-        std::uint64_t preDraws = 0, preInstances = 0, preMiss = 0, preNoBlas = 0, preJobs = 0, preWindSame = 0, preWindDiff = 0;  // lat/8: the z pre-pass's tree draws
+        std::uint64_t preDraws = 0, preInstances = 0, preMiss = 0, preNoBlas = 0, preJobs = 0, preWindSame = 0, preWindDiff = 0, cascJobs = 0, cascWindSame = 0, cascWindDiff = 0;  // lat/8: the z pre-pass's tree draws
         std::uint64_t compared = 0, missing = 0, over01 = 0, over1 = 0, windFromWindow = 0, windRegisterStale = 0, rampAssumed = 0, rampMismatch = 0;
         float clsMax[3] = {0.0f, 0.0f, 0.0f};
         std::uint64_t ownedSkip[6] = {};  // owned runs: BLAS not built / no camera / beyond the range / cap / seen / no indices

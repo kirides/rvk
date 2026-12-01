@@ -54,7 +54,7 @@ public:
     SdsmGpu& operator=(const SdsmGpu&) = delete;
 
     // render thread (the settings callbacks run at the frame boundary). On: the reduction moves to order -170, the fit pass is registered, the pre-hook collects
-    void setActive(bool on, bool check);
+    void setActive(bool on, bool check, bool stats = false);  // stats: RVK_SDSM_GPU_CHECK=2, only the same-frame result is read back (box sizes, fallback reasons, extent steps; the fit stays in use)
     bool active() const { return on_; }
 
     static constexpr int kReductionOrder = -170, kFitOrder = -160;
@@ -73,6 +73,10 @@ public:
     // the result goes to a device block; false = not recorded (the mask keeps the CPU's block). Fills `fit` (ShadowBlock::fit)
     bool finalizeMask(d3d9::Device& device, const rhi::RingAlloc& block, const sdsmfit::FinalizeIn& in, std::uint32_t fit[4]);
     bool useEnabled() const { return use_; }
+    // S4: asked once per frame by the fit pass with the number of cascades it would fit: true = the enhanced mask will certainly draw this frame (else no cascade is overwritten)
+    void setMaskGate(std::function<bool(int)> gate) { maskGate_ = std::move(gate); }
+    // Shadows::replace gave this frame's mask up although the fit overwrote cascades (reason 0: no valid perspective camera, 1: no cascade / depth map): counted
+    void noteMaskSkip(int reason);
 
 private:
     static constexpr std::uint32_t kSlots = 4;
@@ -94,8 +98,9 @@ private:
 
     d3d9::Device& dev_;
     Sdsm& reduction_;
-    bool on_ = false, check_ = false, failed_ = false, use_ = false;
+    bool on_ = false, check_ = false, rbStats_ = false, failed_ = false, use_ = false, legacyMargin_ = false;
     std::function<bool()> gate_;
+    std::function<bool(int)> maskGate_;
     struct MaskFrame {
         std::uint64_t frame = 0;
         MaskState s;

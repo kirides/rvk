@@ -38,6 +38,18 @@ struct Job {
 };
 static_assert(sizeof(Job) == 240 + 4 * 144 && sizeof(Job) % 16 == 0);
 inline constexpr std::uint32_t kJobStateFromJob = 1u, kJobReset = 2u;
+// bit 2: the margin's constant terms come from the job (curAxes rows' w: fixed cm, per-f share, filter texels) instead of the CPU path's 30 cm + 1 % of f (S4, shadows.md 10.5)
+inline constexpr std::uint32_t kJobMargin = 4u;
+// The same-frame margin (shadows.md 10.5): the reduction is this frame's, so the pose delta, the motion and the sun terms are 0 and what the margin still covers is
+//  - the reduction's sampling: every kStride-th pixel of the depth in x / y, unprojected at the unjittered pixel centre: the bounds miss a pixel up to (kStride - 1) pixels
+//    beyond the last sample, the sample's own half pixel and the FSR jitter's half pixel: kStride + 1 pixel footprints at the slice's far end (`pixelTan` x f, per f);
+//  - the filter beyond the receivers: the mask's PCF grid reaches up to 4 texels (taps 4x4, taps <= 1 texel apart, + the gather's own texel) outside the last receiver pixel;
+//  - a floor for the depth reconstruction (float position error of the unprojection, 24 bit depth at the far end).
+// Bins and the engine's snap need no term: merge() takes whole bins (a slice's bounds are never short, up to one bin = 5.4 % deeper than f), and the extent slack of fit() (1 + 3 / size)
+// covers the snap's 1.5 texels.
+inline constexpr float kSameFixedCm = 2.0f;
+inline constexpr float kSameFilterTexels = 4.0f;
+inline float sameRelative(float pixelTan, std::uint32_t stride) { return static_cast<float>(stride + 1) * pixelTan; }
 
 enum Fail : std::uint32_t { kFitted = 0, kSun = 1, kFov = 2, kMotion = 3, kEmpty = 4, kInvalid = 5 };
 

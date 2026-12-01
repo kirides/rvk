@@ -327,6 +327,39 @@ enh::sdsmfit::Job syntheticJob(engine::shadowmaps::SdsmFrame& d, std::uint32_t* 
 }
 }  // namespace
 
+TEST(sdsm_same_frame_margin_is_sampling_stride_plus_filter_reach) {
+    namespace sf = enh::sdsmfit;
+    namespace sm = engine::shadowmaps;
+    sm::SdsmFrame d;
+    std::uint32_t words[sf::kBinWords];
+    sf::Job legacy = syntheticJob(d, words);
+    legacy.head[1] = sf::kJobStateFromJob;
+    sf::Out outLegacy;
+    sf::cpuFit(legacy, words, nullptr, outLegacy, nullptr);
+    // the late CPU path's margin: 30 cm + 1 % of the slice's far end (the pose delta is 0 in the synthetic job)
+    CHECK(std::fabs(outLegacy.c[0].info[2] - (30.0f + 0.01f * 1347.0f)) < 1e-3f);
+    sf::Job same = syntheticJob(d, words);
+    same.head[1] = sf::kJobStateFromJob | sf::kJobMargin;
+    const float pixelTan = 2.0f * 1.0f / 1600.0f;  // a 1600 px wide depth, tanX 1
+    same.curAxes[0][3] = sf::kSameFixedCm;
+    same.curAxes[1][3] = sf::sameRelative(pixelTan, 2);
+    same.curAxes[2][3] = sf::kSameFilterTexels;
+    sf::Out outSame;
+    sf::cpuFit(same, words, nullptr, outSame, nullptr);
+    const float sphereTexel = 4000.0f / 4096.0f;  // cascade 0's sphere box side / map size
+    const float want = sf::kSameFixedCm + sf::kSameFilterTexels * sphereTexel + 3.0f * pixelTan * 1347.0f;
+    CHECK(std::fabs(outSame.c[0].info[2] - want) < 1e-3f);
+    CHECK(outSame.c[0].info[2] < 0.5f * outLegacy.c[0].info[2]);  // well below the legacy 43.5 cm
+    // the tighter margin gives a box that is not wider
+    CHECK(outSame.c[0].hi[0] - outSame.c[0].lo[0] <= outLegacy.c[0].hi[0] - outLegacy.c[0].lo[0]);
+    // the flag unset keeps the legacy numbers whatever the job's w components hold
+    sf::Job unflagged = same;
+    unflagged.head[1] = sf::kJobStateFromJob;
+    sf::Out outUn;
+    sf::cpuFit(unflagged, words, nullptr, outUn, nullptr);
+    CHECK(outUn.c[0].info[2] == outLegacy.c[0].info[2]);
+}
+
 TEST(sdsm_gpu_cpu_reference_is_the_fit_and_the_engine_matrices) {
     namespace sf = enh::sdsmfit;
     namespace sm = engine::shadowmaps;

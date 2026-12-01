@@ -218,8 +218,15 @@ void fitCascade(uint c, uint size, int calm, uint flags) {
     if (fail == 0u) {
         float2 shift = V[3].xy - redT.xy;
         precise float m = dp + angle * f;
-        m = m + (30.0 + curTan.z + curTan.w * f);
-        m = m + 0.01 * f;
+        // the constant terms: the late CPU path's (30 cm, 1 % of f) or the job's (the same-frame margin: sampling stride + jitter, filter reach, floor; shadows.md 10.5)
+        float fixedCm = 30.0, relative = 0.01, filterCm = 0.0;
+        if ((flags & 4u) != 0u) {
+            fixedCm = jobLoad(J_CUR_AXES).w;
+            relative = jobLoad(J_CUR_AXES + 16u).w;
+            filterCm = jobLoad(J_CUR_AXES + 32u).w * (sHi.x - sLo.x) / float(size);
+        }
+        m = m + (fixedCm + curTan.z + curTan.w * f + filterCm);
+        m = m + relative * f;
         m = m + sun * 1.5 * f;
         margin = m;
         float2 lo = float2(bnd.x + shift.x - m, bnd.z + shift.y - m);

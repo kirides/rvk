@@ -31,6 +31,8 @@ static_assert(sizeof(SdsmPush) == 96 && sizeof(SdsmPush) <= shader::abi::kPushCo
 
 class Sdsm {
 public:
+    // the reduction samples every kStride-th pixel of the depth in x / y (the fit's margin covers the gap: sdsm_fit.h sameFrameMargin)
+    static constexpr std::uint32_t kStride = 2;
     explicit Sdsm(d3d9::Device& device);
     ~Sdsm();
     Sdsm(const Sdsm&) = delete;

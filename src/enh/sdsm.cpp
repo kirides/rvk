@@ -151,6 +151,7 @@ void Sdsm::record(d3d9::PassContext& ctx) {
     m.zMax = su.range;
     m.tanX = 1.0f / p00;
     m.tanY = 1.0f / p11;
+    m.pixelTan = std::max(2.0f * m.tanX / static_cast<float>(w), 2.0f * m.tanY / static_cast<float>(h));
     std::memcpy(m.lightA, su.lightA, sizeof m.lightA);
     std::memcpy(m.lightT, su.lightT, sizeof m.lightT);
     for (int i = 0; i < 3; ++i) {
@@ -166,7 +167,7 @@ void Sdsm::record(d3d9::PassContext& ctx) {
     push.depthTex = ds->texture()->bindlessSlot();
     push.width = w;
     push.height = h;
-    push.stride = 2;
+    push.stride = kStride;
     const auto sr = slot->gpu->shaderRefRw(0);
     push.bins[0] = sr[0];
     push.bins[1] = sr[1];
