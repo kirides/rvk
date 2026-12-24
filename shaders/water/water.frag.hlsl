@@ -33,8 +33,9 @@ float4 mcube(WaterBlock w, uint s, float3 d) { return waterSampleCube(waterTexSl
 float sceneViewDepth(WaterBlock w, RvkFrame f, float2 uv) { return rvkSample2DLod(w.Get().res2.w, w.Get().smpOurs.z, uv, 0.0).r * f.cameraPos.w; }
 float3 refractionColor(WaterBlock w, float2 uv) { return rvkSample2DLod(w.Get().res2.z, w.Get().smpOurs.x, uv, 0.0).rgb; }
 
-bool projectToUv(RvkFrame f, float3 p, out float2 uv, out float viewZ) {
-    float4 c = mul(float4(p, 1.0), f.viewProj);
+// a point on the ray clipO + clipD * t (clip space: a world-space ray stays a line there, so it is projected once and stepped with one multiply-add)
+bool rayToUv(float4 clipO, float4 clipD, float t, out float2 uv, out float viewZ) {
+    float4 c = clipO + clipD * t;
     viewZ = c.w;
     uv = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
     return c.w > 1.0;
@@ -52,34 +53,35 @@ float3 traceSSR(WaterBlock w, RvkFrame f, float3 origin, float3 dir, float2 jitt
     float maxDist = w.Get().misc.z;
     float far = f.cameraPos.w;
     float startBias = 8.0;
-    float3 prev = origin + dir * startBias;
+    float4 clipO = mul(float4(origin, 1.0), f.viewProj);
+    float4 clipD = mul(float4(dir, 0.0), f.viewProj);
+    float prev = startBias;  // (distances along the ray)
     float2 prevUv;
     float prevZ;
-    projectToUv(f, prev, prevUv, prevZ);
+    rayToUv(clipO, clipD, prev, prevUv, prevZ);
     for (uint i = 1u; i <= steps; ++i) {
         float s = float(i) / float(steps);
         float travelled = startBias + maxDist * s * s;
-        float3 cur = origin + dir * travelled;
         float2 uv;
         float rayZ;
-        if (!projectToUv(f, cur, uv, rayZ)) break;
+        if (!rayToUv(clipO, clipD, travelled, uv, rayZ)) break;
         if (any(uv < float2(0.0, 0.0)) || any(uv > float2(1.0, 1.0))) break;
         float sceneZ = sceneViewDepth(w, f, uv);
         if (sceneZ >= far * 0.995) {  // over the sky: keep marching (something may still be in front further on)
-            prev = cur;
+            prev = travelled;
             prevZ = rayZ;
             continue;
         }
         float thickness = 60.0 + travelled * 0.05;
         if (rayZ >= sceneZ && sceneZ >= prevZ - thickness) {
-            float3 lo = prev, hi = cur;
+            float lo = prev, hi = travelled;
             float2 hitUv = uv;
             float gap = rayZ - sceneZ;
             for (int j = 0; j < 4; ++j) {
-                float3 mid = 0.5 * (lo + hi);
+                float mid = 0.5 * (lo + hi);
                 float2 muv;
                 float mz;
-                if (!projectToUv(f, mid, muv, mz)) break;
+                if (!rayToUv(clipO, clipD, mid, muv, mz)) break;
                 float ms = sceneViewDepth(w, f, muv);
                 if (mz >= ms && ms >= prevZ - thickness) {
                     hi = mid;
@@ -103,7 +105,7 @@ float3 traceSSR(WaterBlock w, RvkFrame f, float3 origin, float3 dir, float2 jitt
                 return c;
             }
         }
-        prev = cur;
+        prev = travelled;
         prevZ = rayZ;
     }
     return float3(0.0, 0.0, 0.0);  // a miss (off screen, through the sky): the engine's sky cube
