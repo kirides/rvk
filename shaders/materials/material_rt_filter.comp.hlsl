@@ -84,7 +84,10 @@ void CSMain(uint3 gid : SV_DispatchThreadID) {
         float2 mv = rvkSample2DLod(p.tex2.y, p.tex2.x, uv, 0.0).rg;
         float2 puv = uv + mv;
         if (all(puv > float2(0.0, 0.0)) && all(puv < float2(1.0, 1.0))) {
-            float4 hist = rvkSample2DLod(p.tex2.z, p.tex.w, puv, 0.0);
+            // (a half-size image covers ceil(viewport / scale) texels: at an odd viewport size its last texel reaches past the edge, so the screen uv is not
+            // the image's uv and the lookup would drift by up to half a texel per frame towards the right / bottom)
+            float2 huv = halfOut ? puv * f.viewport.xy / (float(scale) * float2(size)) : puv;
+            float4 hist = rvkSample2DLod(p.tex2.z, p.tex.w, huv, 0.0);
             // (the neighbourhood's range, a little widened: noise of the lobe samples stays inside it)
             float3 mid = 0.5 * (lo + hi), ext = 0.5 * (hi - lo) * 1.3 + 0.003;
             hist.rgb = clamp(hist.rgb, mid - ext, mid + ext);
