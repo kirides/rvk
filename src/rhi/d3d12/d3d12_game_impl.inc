@@ -305,6 +305,7 @@ void D3D12DeviceImpl::beginFrame(bool continuation) {
         memSlot_ = (memSlot_ + 1) % rhi::kFramesInFlight;
         ++memoryEpoch_;
         if (memLastValue_[memSlot_] != 0) waitFrame(memLastValue_[memSlot_]);  // (normally long done: two frames back)
+        trimRing(rings_[memSlot_]);
         rings_[memSlot_].next = 0;
         for (auto& c : capture_[memSlot_].chunks) c.used = 0;
         capture_[memSlot_].cur = 0;
@@ -355,6 +356,25 @@ void D3D12DeviceImpl::submitFrame(const char* finalMark) {
 }
 
 // ---- the ring (upload heap chunks) -------------------------------------------------------------------------------------------
+
+// the slot's frames have completed; its chunks are used in order, so what is past `next` was not needed by the last one
+void D3D12DeviceImpl::trimRing(SlotRing& r) {
+    constexpr std::uint64_t kWindowMs = 10000;
+    constexpr std::size_t kSpare = 1;
+    r.idleMin = std::min(r.idleMin, r.chunks.size() - r.next);
+    const std::uint64_t now = GetTickCount64();
+    if (r.window == 0) r.window = now;
+    if (now - r.window < kWindowMs) return;
+    if (r.idleMin > kSpare) {
+        const std::size_t drop = r.idleMin - kSpare;
+        std::uint64_t bytes = 0;
+        for (std::size_t i = r.chunks.size() - drop; i < r.chunks.size(); ++i) bytes += r.chunks[i].size;
+        r.chunks.resize(r.chunks.size() - drop);
+        spdlog::info("d3d12: frame ring: {} MiB unused for 10 s given back ({} chunks were idle)", bytes >> 20, r.idleMin);
+    }
+    r.idleMin = SIZE_MAX;
+    r.window = now;
+}
 
 RingAlloc D3D12DeviceImpl::allocRingSlow(std::uint64_t size, std::uint64_t alignment, std::uint64_t minOffset) {
     SlotRing& sr = rings_[memSlot_];
