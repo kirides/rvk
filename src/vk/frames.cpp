@@ -126,6 +126,7 @@ void Frames::begin(bool continuation) {
         // a new frame: the next memory slot; whatever recorded with it last must have completed (normally long done: it is two frames back)
         memSlot_ = (memSlot_ + 1) % kInFlight;
         ++memoryEpoch_;
+        trimRing();  // (before this slot's chunks come back: what is free now was not needed by the frames in flight)
         MemSlot& m = mem_[memSlot_];
         if (m.lastValue != 0 && completedValue() < m.lastValue) waitFor(m.lastValue);
         for (std::size_t c : m.chunks) {
@@ -215,6 +216,31 @@ void Frames::runRetired(std::uint64_t completed) {
     }
 }
 
+// A burst (a world load, the first frame's uploads) grows the ring for the rest of the session: chunks that no frame needed for 10 s are given back, one spare stays.
+// Free chunks are idle on the GPU: begin() waited for the slot that used them last.
+void Frames::trimRing() {
+    constexpr std::uint64_t kWindowMs = 10000;
+    constexpr std::size_t kSpare = 1;
+    idleMin_ = std::min(idleMin_, freeChunks_.size());
+    const std::uint64_t now = GetTickCount64();
+    if (trimWindow_ == 0) trimWindow_ = now;
+    if (now - trimWindow_ < kWindowMs) return;
+    if (idleMin_ > kSpare) {
+        std::ranges::sort(freeChunks_, {}, [&](std::size_t i) { return chunks_[i].size; });  // (oversized ones go first)
+        VkDeviceSize bytes = 0;
+        for (std::size_t n = idleMin_ - kSpare; n > 0; --n) {
+            Chunk& c = chunks_[freeChunks_.back()];
+            freeChunks_.pop_back();
+            bytes += c.size;
+            vmaDestroyBuffer(ctx_->allocator(), c.buffer, c.allocation);
+            c = {};
+        }
+        spdlog::info("vulkan: upload ring: {} MiB unused for 10 s given back ({} chunks were idle)", bytes >> 20, idleMin_);
+    }
+    idleMin_ = SIZE_MAX;
+    trimWindow_ = now;
+}
+
 bool Frames::newChunk(VkDeviceSize minSize) {
     if (!freeChunks_.empty()) {
         for (auto it = freeChunks_.begin(); it != freeChunks_.end(); ++it) {
@@ -250,14 +276,16 @@ bool Frames::newChunk(VkDeviceSize minSize) {
     VkBufferDeviceAddressInfo dai{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
     dai.buffer = c.buffer;
     c.address = vkGetBufferDeviceAddress(ctx_->device(), &dai);
+    const auto index = static_cast<std::size_t>(std::ranges::find(chunks_, VkBuffer{VK_NULL_HANDLE}, &Chunk::buffer) - chunks_.begin());  // (a trimmed entry, else a new one)
     // per-draw constant blocks, dynamic vertex / index data and the FrameBlock are sub-ranges of these chunks (not nameable)
-    names::object(*ctx_, c.buffer, VK_OBJECT_TYPE_BUFFER, std::format("rvk upload ring chunk {} ({} MiB)", chunks_.size(), c.size >> 20));
-    chunks_.push_back(c);
+    names::object(*ctx_, c.buffer, VK_OBJECT_TYPE_BUFFER, std::format("rvk upload ring chunk {} ({} MiB)", index, c.size >> 20));
+    if (index == chunks_.size()) chunks_.push_back(c);
+    else chunks_[index] = c;
     if (recording_) {
-        currentChunk_ = chunks_.size() - 1;
+        currentChunk_ = index;
         mem_[memSlot_].chunks.push_back(currentChunk_);
     } else {
-        freeChunks_.push_back(chunks_.size() - 1);
+        freeChunks_.push_back(index);
     }
     return true;
 }

@@ -51,6 +51,10 @@ bool clusterVariants();
 // test, ~7 ms in the jungle), decided at the start like the cluster variants (the code is not compiled in otherwise)
 void setOccupancyCompareVariants(bool on);
 bool occupancyCompareVariants();
+// lighting.debug (a restart setting): the views and the bookkeeping they read are only compiled into the variants of a session that starts with one
+void setClusterDebugVariants(bool on);
+// lighting.style = physical (a restart setting): the physical distance law of the table lights
+void setPhysicalVariants(bool on);
 
 // the varying location of the capture vertex shader's previous world position (enh/rt_scene)
 inline constexpr std::uint32_t kPrevWorldLocation = 15;  // TEXCOORD15: no game shader writes it (location 30 exceeded maxVertexOutputComponents 128)

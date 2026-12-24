@@ -305,6 +305,7 @@ void D3D12DeviceImpl::beginFrame(bool continuation) {
         memSlot_ = (memSlot_ + 1) % rhi::kFramesInFlight;
         ++memoryEpoch_;
         if (memLastValue_[memSlot_] != 0) waitFrame(memLastValue_[memSlot_]);  // (normally long done: two frames back)
+        trimRing(rings_[memSlot_]);
         rings_[memSlot_].next = 0;
         for (auto& c : capture_[memSlot_].chunks) c.used = 0;
         capture_[memSlot_].cur = 0;
@@ -355,6 +356,25 @@ void D3D12DeviceImpl::submitFrame(const char* finalMark) {
 }
 
 // ---- the ring (upload heap chunks) -------------------------------------------------------------------------------------------
+
+// the slot's frames have completed; its chunks are used in order, so what is past `next` was not needed by the last one
+void D3D12DeviceImpl::trimRing(SlotRing& r) {
+    constexpr std::uint64_t kWindowMs = 10000;
+    constexpr std::size_t kSpare = 1;
+    r.idleMin = std::min(r.idleMin, r.chunks.size() - r.next);
+    const std::uint64_t now = GetTickCount64();
+    if (r.window == 0) r.window = now;
+    if (now - r.window < kWindowMs) return;
+    if (r.idleMin > kSpare) {
+        const std::size_t drop = r.idleMin - kSpare;
+        std::uint64_t bytes = 0;
+        for (std::size_t i = r.chunks.size() - drop; i < r.chunks.size(); ++i) bytes += r.chunks[i].size;
+        r.chunks.resize(r.chunks.size() - drop);
+        spdlog::info("d3d12: frame ring: {} MiB unused for 10 s given back ({} chunks were idle)", bytes >> 20, r.idleMin);
+    }
+    r.idleMin = SIZE_MAX;
+    r.window = now;
+}
 
 RingAlloc D3D12DeviceImpl::allocRingSlow(std::uint64_t size, std::uint64_t alignment, std::uint64_t minOffset) {
     SlotRing& sr = rings_[memSlot_];
@@ -1337,6 +1357,13 @@ void D3D12DeviceImpl::logMemoryStats() {
             spdlog::info("perf: d3d12 video memory: local {:.0f} MiB used of a {:.0f} MiB budget (dedicated {:.0f} MiB), system {:.0f} of {:.0f} MiB{}", mib(local.CurrentUsage), mib(local.Budget),
                          mib(vramDedicated_), mib(nonLocal.CurrentUsage), mib(nonLocal.Budget), local.CurrentUsage > local.Budget ? " (OVER BUDGET)" : "");
         }
+    }
+    if (memory_) {
+        D3D12MA::Budget gpu{}, host{};
+        memory_->GetBudget(&gpu, &host);
+        const auto mib = [](std::uint64_t b) { return static_cast<double>(b) / 1048576.0; };
+        spdlog::info("perf: d3d12 allocator: video memory {} allocations {:.1f} MiB in {} heaps of {:.1f} MiB; system memory {} allocations {:.1f} MiB in {} heaps of {:.1f} MiB", gpu.Stats.AllocationCount,
+                     mib(gpu.Stats.AllocationBytes), gpu.Stats.BlockCount, mib(gpu.Stats.BlockBytes), host.Stats.AllocationCount, mib(host.Stats.AllocationBytes), host.Stats.BlockCount, mib(host.Stats.BlockBytes));
     }
     spdlog::info("perf: d3d12 mesh arena {} blocks, {:.1f} MiB used of {:.1f} MiB; {} pipelines ({} PSOs built in {:.0f} ms of build time, {} pending, {} draws skipped while pending)", arena_.size(),
                  static_cast<double>(used) / 1048576.0, static_cast<double>(size) / 1048576.0, entries_.size(), psoBuilt_.load(), static_cast<double>(psoNs_.load()) * 1e-6,

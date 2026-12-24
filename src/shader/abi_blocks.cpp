@@ -23,6 +23,7 @@
 #include "enh/sdsm_gpu.h"
 #include "enh/shadows.h"
 #include "enh/water.h"
+#include "enh/water_mirror.h"
 #include "enh/water_rt.h"
 #include "gpuscene/cluster_table.h"
 #include "gpuscene/instance_buffer.h"
@@ -179,7 +180,7 @@ PH F(uint2, table, 1) F(uint2, pad, 1)
 END(RtInstanceBuildPush, Push, abi::SkinPush)
 
 BLOCK(RtShadowPush, Push, enh::RtShadowPush)
-PH F(uint2, params, 1) F(uint2, pad, 1)
+PH F(uint2, params, 1) F(uint, tiles, 1) F(uint, pad, 1)
 END(RtShadowPush, Push, enh::RtShadowPush)
 
 BLOCK(UpscalePush, Push, abi::DepthPrepPush)
@@ -201,6 +202,10 @@ END(FoamPush, Push, enh::OceanFoamPush)
 BLOCK(MipPush, Push, enh::OceanMipPush)
 PH F(uint4, info, 1)
 END(MipPush, Push, enh::OceanMipPush)
+
+BLOCK(WaterMirrorPush, Push, enh::WaterMirrorPush)
+PH F(uint4, tex, 1) F(uint4, dims, 1) F(float4, plane, 1) F(uint2, keys, 1) F(uint, mode, 1) F(uint, pad, 1)
+END(WaterMirrorPush, Push, enh::WaterMirrorPush)
 
 BLOCK(WaterRtPush, Push, enh::WaterRtPush)
 PH F(uint2, params, 1) F(uint2, pad, 1)
@@ -268,7 +273,7 @@ END(GiRefParamsData, Ptr, enh::GiRefParams)
 
 BLOCK(MaterialRtParams, Ptr, enh::MaterialRtParams)
 F(uint4, tex, 1) F(uint4, tex2, 1) F(uint4, info, 1) F(uint4, trace, 1) F(float4, reach, 1) F(float4, strength, 1) F(float4, fogColor, 1) F(float4, fogParams, 1)
-F(float4, indoor, 1) F(float4, sh, 7) F(float4, sunColor, 1) F(float4, sunDir, 1)
+F(float4, indoor, 1) F(float4, sh, 7) F(float4, sunColor, 1) F(float4, sunDir, 1) F(uint4, lights, 1)
 END(MaterialRtParams, Ptr, enh::MaterialRtParams)
 
 BLOCK(PostLumParams, Ptr, native::PostLumParams)
@@ -299,7 +304,7 @@ END(PostDofMidParams, Ptr, native::PostDofMidParams)
 
 BLOCK(WaterRtParams, Ptr, enh::WaterRtParams)
 F(uint4, tex, 1) F(uint4, info, 1) F(uint4, trace, 1) F(float4, reach, 1) F(float4, fogColor, 1) F(float4, fogParams, 1) F(float4, indoor, 1) F(float4, sh, 7)
-F(float4, sunColor, 1) F(float4, sunDir, 1) F(float4, plane, enh::kWaterRtMaxBodies) F(float4, box, enh::kWaterRtMaxBodies)
+F(float4, sunColor, 1) F(float4, sunDir, 1) F(uint4, lights, 1) F(float4, plane, enh::kWaterRtMaxBodies) F(float4, box, enh::kWaterRtMaxBodies)
 END(WaterRtParams, Ptr, enh::WaterRtParams)
 
 BLOCK(WaterBlockData, Ptr, enh::WaterBlock)
@@ -394,7 +399,7 @@ std::span<const Block> blocks() {
         REG(PostGlowPush, Push, native::PostGroupPush) REG(PostBloomPush, Push, native::PostGroupPush) REG(PostDofMidPush, Push, native::PostGroupPush)
         REG(RtDebugPush, Push, enh::RtDebugPush) REG(SkinPush, Push, abi::SkinPush) REG(TreeWindPush, Push, abi::SkinPush) REG(RtInstanceBuildPush, Push, abi::SkinPush) REG(RtShadowPush, Push, enh::RtShadowPush) REG(UpscalePush, Push, abi::DepthPrepPush)
         REG(ExposurePush, Push, abi::ExposurePush) REG(OceanPush, Push, enh::OceanPush) REG(FoamPush, Push, enh::OceanFoamPush) REG(MipPush, Push, enh::OceanMipPush)
-        REG(WaterRtPush, Push, enh::WaterRtPush) REG(WetPush, Push, enh::WetShorePush)
+        REG(WaterMirrorPush, Push, enh::WaterMirrorPush) REG(WaterRtPush, Push, enh::WaterRtPush) REG(WetPush, Push, enh::WetShorePush)
         REG(RvkFrameData, Ptr, abi::FrameBlock) REG(RvkStageData, Ptr, StageConstsLayout) REG(RvkDrawData, Ptr, abi::DrawBlock) REG(RvkDrawRecord, Ptr, abi::DrawRecord)
         REG(RvkViewBlock2, Ptr, abi::ViewBlock2) REG(RvkRtRecordData, Ptr, abi::RtGeometryRecord) REG(RvkRtSegmentData, Ptr, abi::RtMaterialSegment)
         REG(RvkGiVolumeData, Ptr, enh::GiVolumeHeader) REG(GiPassParamsData, Ptr, enh::GiPassParams) REG(GiRefParamsData, Ptr, enh::GiRefParams)

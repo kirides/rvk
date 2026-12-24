@@ -444,6 +444,7 @@ public:
         co.adapter = options.adapter;
         co.syncValidation = options.syncValidation;
         co.allowRayTracing = options.allowRayTracing;
+        co.robustAccess = options.robustAccess;
         co.frameGenQueues = options.frameGenQueues;
         if (!ctx_.create(co)) return false;
         if (!frames_.create(ctx_) || !bindless_.create(ctx_, frames_)) return false;

@@ -1,5 +1,7 @@
 #include "vk/probe.h"
 
+#include "vk/feature_off.h"
+
 #include <cstring>
 #include <format>
 
@@ -10,6 +12,7 @@ namespace rvk::vk {
 namespace {
 
 bool hasExtension(const std::vector<VkExtensionProperties>& exts, const char* name) {
+    if (extensionOff(name)) return false;  // (RVK_VK_OFF)
     for (const auto& e : exts) {
         if (std::strcmp(e.extensionName, name) == 0) {
             return true;
@@ -162,6 +165,7 @@ DeviceReport inspectImpl(VkPhysicalDevice pd) {
         VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f12};
         VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f11};
         vkGetPhysicalDeviceFeatures2(pd, &f2);
+        maskFeatures(&f2.features, &f11, &f12, &f13);
         r.shaderDrawParameters = f11.shaderDrawParameters == VK_TRUE;
         r.drawIndirectCount = f12.drawIndirectCount == VK_TRUE;
         r.dynamicRendering = f13.dynamicRendering == VK_TRUE;
@@ -169,7 +173,9 @@ DeviceReport inspectImpl(VkPhysicalDevice pd) {
         r.extendedDynamicState = true;  // EDS1 and EDS2 (without the optional sub-features) are core in 1.3
         r.descriptorIndexing = f12.descriptorIndexing && f12.shaderSampledImageArrayNonUniformIndexing &&
                                f12.descriptorBindingSampledImageUpdateAfterBind && f12.descriptorBindingPartiallyBound &&
-                               f12.runtimeDescriptorArray && f12.descriptorBindingVariableDescriptorCount;
+                               f12.runtimeDescriptorArray && f12.descriptorBindingVariableDescriptorCount &&
+                               f12.descriptorBindingUpdateUnusedWhilePending;
+        r.shaderInt64 = f2.features.shaderInt64 == VK_TRUE;
         r.timelineSemaphore = f12.timelineSemaphore == VK_TRUE;
         r.scalarBlockLayout = f12.scalarBlockLayout == VK_TRUE;
         r.bufferDeviceAddress = f12.bufferDeviceAddress == VK_TRUE;
@@ -191,6 +197,7 @@ DeviceReport inspectImpl(VkPhysicalDevice pd) {
     // enabled unconditionally at device creation: without them vkCreateDevice would fail with no reason given
     require(r.scalarBlockLayout, "scalarBlockLayout");
     require(r.bufferDeviceAddress, "bufferDeviceAddress");
+    require(r.shaderInt64, "shaderInt64");  // (every HLSL shader builds its pointers from 64-bit addresses: rvk_abi.hlsli)
     require(r.textureCompressionBC, "textureCompressionBC");
     require(r.swapchain, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     return r;

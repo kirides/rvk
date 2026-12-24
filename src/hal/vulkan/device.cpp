@@ -551,6 +551,7 @@ bool HalDevice::create(const Options& options, const eCAPIDevice::eSAPIStartPara
     o.d3d12Messages = options.d3d12Messages;
     o.d3d12Dred = options.d3d12Dred;
     o.allowRayTracing = rs.rtAllow == nullptr || rs.rtAllow->startValue() != 0.0;
+    o.robustAccess = rs.robustAccess != nullptr && rs.robustAccess->startValue() != 0.0;
     // the frame generation swapchain needs three more queues than the floor's one (vk/fg_swapchain.h): requested whenever the frame
     // generation DLL is installed, so that framegen.mode can be switched at run time (queues nobody uses cost nothing)
     {
@@ -645,6 +646,10 @@ bool HalDevice::create(const Options& options, const eCAPIDevice::eSAPIStartPara
     if (rs.debugCrashMarkers != nullptr) {
         dev_.setCrashMarkers(rs.debugCrashMarkers->asBool());
         reg.onChange(*rs.debugCrashMarkers, [this](const settings::Setting& s) { dev_.setCrashMarkers(s.asBool()); }, this);
+    }
+    if (rs.serializeSubmits != nullptr) {
+        dev_.setSerializeSubmits(rs.serializeSubmits->asBool());
+        reg.onChange(*rs.serializeSubmits, [this](const settings::Setting& s) { dev_.setSerializeSubmits(s.asBool()); }, this);
     }
     if (rs.recordThreads != nullptr) {
         dev_.setRecordThreads(rs.recordThreads->asBool());
@@ -779,7 +784,7 @@ bool HalDevice::create(const Options& options, const eCAPIDevice::eSAPIStartPara
     // enhanced water (enh/water.h, docs/research/water.md): a draw replacer, live settings
     water_ = std::make_unique<enh::Water>(dev_, rtScene_.get());
     if (rs.waterEnabled != nullptr) {
-        for (settings::Setting* s : {rs.waterEnabled, rs.waterQuality, rs.waterReflections, rs.waterOcean, rs.waterOceanQuality,
+        for (settings::Setting* s : {rs.waterEnabled, rs.waterQuality, rs.waterReflections, rs.waterMirror, rs.waterOcean, rs.waterOceanQuality,
                                      rs.waterSeaState, rs.waterWindDirection, rs.waterWaveScale,
                                      rs.waterDebug, rs.rtReflections, rs.rtReflectionTweaks}) {
             if (s != nullptr) reg.onChange(*s, [this](const settings::Setting&) { applyWater(); }, this);
@@ -869,6 +874,8 @@ bool HalDevice::create(const Options& options, const eCAPIDevice::eSAPIStartPara
     if (rs.lightingClustered != nullptr && rs.lightingClustered->asBool() && !clusterLights) spdlog::info("enh: lights: lighting.clustered applies in Full mode only");
     enh::setClusterVariants(clusterLights);
     enh::setOccupancyCompareVariants(clusterLights && rs.lightingOccupancy != nullptr && rs.lightingOccupancy->asEnum() == "compare");
+    enh::setPhysicalVariants(clusterLights && rs.lightingStyle != nullptr && rs.lightingStyle->asEnum() == "physical");
+    enh::setClusterDebugVariants(clusterLights && rs.lightingDebug != nullptr && rs.lightingDebug->asEnum() != "off");
     // ray-traced global illumination (enh/gi.h, docs/research/rtgi.md): probes + the material shaders' GI variants
     gi_ = std::make_unique<enh::Gi>(dev_, rtScene_.get());
     if (!packRoots.empty()) {
@@ -1065,6 +1072,7 @@ void HalDevice::applyWater() {
     const std::string_view q = rs.waterQuality->asEnum();
     s.quality = q == "low" ? 0 : q == "high" ? 2 : 1;
     s.ssr = rs.waterReflections->asEnum() == "ssr";
+    s.mirror = rs.waterMirror == nullptr || rs.waterMirror->asBool();
     const std::string_view oc = rs.waterOcean->asEnum();
     s.ocean = oc == "off" ? 0 : oc == "gerstner" ? 1 : 2;
     s.oceanWaves = s.ocean != 0;

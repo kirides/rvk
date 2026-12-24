@@ -1163,8 +1163,8 @@ private:
                 }
             }
             // the depth pre-pass and the solid pass compare positions of two different shaders for equality (ZFUNC_EQUAL): `precise` keeps the
-            // driver from fusing the position's multiply-adds differently in each. Both backends: AMD's Vulkan compiler happens to give equal
-            // results without it, other drivers need not (DXVK decorates the position Invariant for the same reason)
+            // driver from fusing the position's multiply-adds differently in each. That reaches rvk_main()'s operations in DXIL only: DXC's SPIR-V output
+            // drops `precise` in called functions (DXC #8423), so shader/dxc.cpp decorates the module's position Invariant (DXVK does the same)
             m += std::format("    precise float4 rvk_pos = {};\n", pos);
             if (!opt_.epilogue.empty()) {
                 std::string ep = opt_.epilogue;  // (`$pos`: the position output register, TranslateOptions::epilogue)

@@ -10,6 +10,7 @@
 #include "core/caps.h"
 #include "d3d9/semantics.h"
 #include "enh/gbuffer.h"
+#include "enh/hit_lights.h"
 #include "engine/hemisphere.h"
 #include "engine/scene_light.h"
 #include "engine/weather.h"
@@ -271,6 +272,7 @@ void MaterialRt::record(d3d9::PassContext& ctx) {
     }
     std::memcpy(p.sunColor, sunC, 16);
     std::memcpy(p.sunDir, sunD, 16);
+    if (p.trace[1] != 0 && (s_.tweaks & 256) == 0) hitLights(dev_, p.lights);  // (they need shadow rays)
     std::memcpy(pa.ptr, &p, sizeof(p));
     MaterialRtPush push{};
     push.h.frame = ctx.frameBlock.bits;
@@ -406,6 +408,7 @@ void MaterialRt::recordGlass(d3d9::PassContext& ctx) {
     }
     std::memcpy(p.sunColor, sunC, 16);
     std::memcpy(p.sunDir, sunD, 16);
+    if (p.trace[1] != 0 && (s_.tweaks & 256) == 0) hitLights(dev_, p.lights);  // (they need shadow rays)
     std::memcpy(pa.ptr, &p, sizeof(p));
     MaterialRtPush push{};
     push.h.frame = ctx.frameBlock.bits;

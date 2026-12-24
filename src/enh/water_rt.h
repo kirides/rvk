@@ -42,12 +42,13 @@ struct WaterRtParams {
     float sh[7][4];
     float sunColor[4];
     float sunDir[4];
+    std::uint32_t lights[4];            // enh::hitLights: address, count
     float plane[kWaterRtMaxBodies][4];  // y = a x + b z + c, w outdoor factor
     float box[kWaterRtMaxBodies][4];    // min x, min z, max x, max z
 };
-static_assert(sizeof(WaterRtParams) == 16 * (4 + 3 + 7 + 2 + 2 * kWaterRtMaxBodies));
+static_assert(sizeof(WaterRtParams) == 16 * (4 + 3 + 7 + 2 + 1 + 2 * kWaterRtMaxBodies));
 // water_rt.comp reads plane[i] / box[i] with raw loads at these offsets (WATER_RT_PLANE_OFFSET / WATER_RT_BOX_OFFSET)
-static_assert(offsetof(WaterRtParams, plane) == 256 && offsetof(WaterRtParams, box) == 256 + 16 * kWaterRtMaxBodies);
+static_assert(offsetof(WaterRtParams, plane) == 272 && offsetof(WaterRtParams, box) == 272 + 16 * kWaterRtMaxBodies);
 
 // mirror of water_rt.comp WaterRtPush
 struct WaterRtPush {

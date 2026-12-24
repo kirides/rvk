@@ -94,6 +94,7 @@ find_file(RVK_DXIL_DLL dxil.dll PATHS ${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIP
 # The DirectX 12 Agility SDK (vcpkg directx12-agility; docs/research/hlsl-rhi.md "Agility SDK"): the DX12 backend activates D3D12Core.dll from a "d3d12" directory
 # next to the exe / d3d9.dll at run time (no link to it); headers + GUIDs come from the directx-headers port (the Windows SDK's d3d12.h is older)
 find_package(directx-headers CONFIG REQUIRED)
+find_package(D3D12MemoryAllocator CONFIG REQUIRED)
 find_file(RVK_D3D12CORE_DLL D3D12Core.dll PATHS ${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin NO_DEFAULT_PATH)
 find_file(RVK_D3D12LAYERS_DLL d3d12SDKLayers.dll PATHS ${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/debug/bin NO_DEFAULT_PATH)
 find_file(RVK_D3D12_LICENSE copyright PATHS ${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/directx12-agility NO_DEFAULT_PATH)
@@ -321,6 +322,10 @@ add_library(rvk_core STATIC
     src/enh/water.h
     src/enh/water_profile.cpp
     src/enh/water_rt.cpp
+    src/enh/hit_lights.cpp
+    src/enh/hit_lights.h
+    src/enh/water_mirror.cpp
+    src/enh/water_mirror.h
     src/enh/light_table.cpp
     src/enh/water_profile.h
     src/engine/materials.cpp
@@ -508,6 +513,8 @@ add_library(rvk_core STATIC
     src/vk/passes.h
     src/vk/presenter.cpp
     src/vk/presenter.h
+    src/vk/feature_off.cpp
+    src/vk/feature_off.h
     src/vk/probe.cpp
     src/vk/probe.h
     src/vk/raytracing.cpp
@@ -619,6 +626,7 @@ add_library(rvk_rhi_d3d12 STATIC src/rhi/d3d12/d3d12_device.cpp src/rhi/d3d12/d3
 target_include_directories(rvk_rhi_d3d12 PUBLIC src include)
 target_include_directories(rvk_rhi_d3d12 PRIVATE third_party/imgui_dx12 third_party/amd_fidelityfx/api/include third_party/amd_fidelityfx/upscalers/include third_party/amd_fidelityfx/framegeneration/include)
 target_link_libraries(rvk_rhi_d3d12 PUBLIC rvk_core Microsoft::DirectX-Guids d3d12 dxgi dxguid d3dcompiler imgui::imgui)
+target_link_libraries(rvk_rhi_d3d12 PRIVATE GPUOpen::D3D12MemoryAllocator)
 # Dear ImGui's DX12 backend, vendored from the imgui release vcpkg installs (third_party/imgui_dx12: built on the Agility headers like the rest of the backend)
 set_source_files_properties(third_party/imgui_dx12/imgui_impl_dx12.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_OPTIONS "/W3;${RVK_VENDORED_OPT}")
 if(RVK_PEDANTIC)

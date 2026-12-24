@@ -375,6 +375,8 @@ struct RendererSettings {
     Setting* api = nullptr;          // vulkan.api: vulkan | d3d12 (restart)
     Setting* adapter = nullptr;      // vulkan.adapter: -1 = best discrete GPU (restart)
     Setting* igpuPresetDone = nullptr; // system.igpu_preset_done (hidden): the integrated-GPU defaults were applied once (applyIntegratedDefaults)
+    Setting* serializeSubmits = nullptr;  // vulkan.serialize_submits: a frame is submitted once the GPU finished the previous one (driver work-around)
+    Setting* robustAccess = nullptr;      // vulkan.robust_access: out-of-bounds buffer / image reads are defined (restart)
     Setting* lowBandwidth = nullptr; // vulkan.low_bandwidth: auto | off | on (core/low_bandwidth.h; auto = on for integrated GPUs)
     Setting* toggleKey = nullptr;    // overlay.toggle_key
     Setting* abKey = nullptr;        // overlay.ab_key
@@ -408,6 +410,7 @@ struct RendererSettings {
     // enhanced water (enh/water.h, docs/research/water.md)
     Setting* waterEnabled = nullptr;      // water.enabled
     Setting* waterQuality = nullptr;      // water.quality: "low", "medium", "high"
+    Setting* waterMirror = nullptr;       // water.mirror: the screen-space planar mirror where nothing is ray traced
     Setting* waterReflections = nullptr;  // water.reflections: "sky" (cube only), "ssr"
     Setting* waterOcean = nullptr;        // water.ocean: "off", "gerstner", "fft" (the open sea's wave grid + lower coast)
     Setting* waterOceanQuality = nullptr; // water.ocean_quality: "low", "medium", "high" (FFT tiles)

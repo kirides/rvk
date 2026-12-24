@@ -116,6 +116,7 @@ Water::Water(d3d9::Device& device, RtScene* rt) : dev_(device) {
 
 Water::~Water() {
     dev_.removeDrawReplacer(this);
+    mirror_.reset();
     rtRefl_.reset();
     if (wetPassId_ != 0) dev_.removePass(wetPassId_);
     if (oceanPassId_ != 0) dev_.removePass(oceanPassId_);
@@ -202,6 +203,8 @@ void Water::apply(const Settings& s) {
 }
 
 void Water::updateRtReflections() {
+    if (!mirror_) mirror_ = std::make_unique<WaterMirror>(dev_);
+    mirror_->configure(settings_.enabled && settings_.ssr && settings_.mirror && !rtWanted());
     if (!rtRefl_) return;
     rtRefl_->configure(rtWanted() ? settings_.rtTier : 0, settings_.rtTweaks, settings_.debug == 8 ? 1 : settings_.debug == 9 ? 2 : 0);
 }
@@ -666,6 +669,10 @@ rhi::GpuRef Water::fillBlock(d3d9::Device& device, const d3d9::ReplaceQuery& q, 
         std::memcpy(l.sunColor, w.sunColor, 16);
         std::memcpy(l.sunDir, w.sunDir, 16);
         rtRefl_->setLight(l);
+    } else if (mirror_ && mirror_->on() && b.planeError < 60.0f) {
+        // the planar mirror of this body's surface: the same lookup; the screen-space trace fills what it lacks
+        w.rtRefl[0] = mirror_->imageSlot(device.frameValue(), q.mainView, b.plane, b.box);
+        w.rtRefl[1] = 1u;
     }
     std::memcpy(a.ptr, &w, sizeof(w));
     return a.ref;
@@ -1109,6 +1116,7 @@ void Water::replace(d3d9::Device& device, const d3d9::ReplaceQuery& q, DrawRepla
         rb.outdoor = b.outdoor;
         rtRefl_->seeBody(q.vertexBuffer->ref().id, rb, device.frameValue());
     }
+    if (mirror_ && q.mainView == 1 && b.planeError < 60.0f && q.vertexBuffer != nullptr) mirror_->seeBody(q.vertexBuffer->ref().id, b.plane, b.box, device.frameValue());
     out.block = block;
     out.cullNone = true;  // seen from below too (wading, swimming)
     out.opaque = true;

@@ -29,6 +29,7 @@ struct DeviceReport {
     bool timelineSemaphore = false;
     bool textureCompressionBC = false;
     bool swapchain = false;
+    bool shaderInt64 = false;          // optional core feature: the HLSL shaders' pointers
     bool scalarBlockLayout = false;    // Vulkan 1.2 feature, not required by 1.3: the ABI's buffer layouts need it
     bool bufferDeviceAddress = false;
 

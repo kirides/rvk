@@ -190,7 +190,11 @@ public:
     struct SlotRing {
         std::vector<RingChunk> chunks;
         std::size_t next = 0;
+        // the fewest chunks a frame of this slot left unused since the window began (GetTickCount64): trimmed after 10 s, as vk::Frames::trimRing
+        std::size_t idleMin = SIZE_MAX;
+        std::uint64_t window = 0;
     };
+    static void trimRing(SlotRing& r);
     SlotRing rings_[rhi::kFramesInFlight];
     // the ring's / capture pool's slot: rotated per frame (memory epoch), not per submission; the last fence value that recorded with each
     std::uint32_t memSlot_ = 0;

@@ -21,6 +21,15 @@ constexpr const char* kNames[3] = {"shadows.rt trace", "shadows.rt temporal", "s
 constexpr float kRayReach = 12000.0f;  // 120 m: the longest sun ray (the engine's own cascades reach 100 m)
 constexpr float kPi = 3.14159265f;
 
+// RVK_RTS_TILES=0: every tile is filtered (A/B; the picture is the same)
+bool tileSkip() {
+    static const bool on = [] {
+        char e[4]{};
+        return GetEnvironmentVariableA("RVK_RTS_TILES", e, sizeof e) == 0 || e[0] != '0';
+    }();
+    return on;
+}
+
 }  // namespace
 
 float RtShadows::modeRangeMetres(int mode) { return mode >= 2 ? 35.0f : mode == 1 ? 15.0f : 0.0f; }
@@ -85,7 +94,7 @@ void RtShadows::apply(const Settings& s) {
         scene_->setDynamic(this, false);
         scene_->release(this);
         held_ = false;
-        for (const char* k : {"shadows.rt raw", "shadows.rt history0", "shadows.rt history1", "shadows.rt final"}) dev_.releaseTransient(k);
+        for (const char* k : {"shadows.rt raw", "shadows.rt history0", "shadows.rt history1", "shadows.rt final", "shadows.rt tiles"}) dev_.releaseTransient(k);
         frame_ = ~0ull;
         info_ = Frame{};
         historyValid_ = false;
@@ -176,8 +185,9 @@ void RtShadows::record(d3d9::PassContext& ctx, int stage) {
     rhi::Texture* fin = dev_.transient("shadows.rt final", {visFormat, {w, h}});
     rhi::Texture* hist[2] = {dev_.transient("shadows.rt history0", {VK_FORMAT_R16G16B16A16_SFLOAT, {w, h}}),
                                       dev_.transient("shadows.rt history1", {VK_FORMAT_R16G16B16A16_SFLOAT, {w, h}})};
+    rhi::Texture* tiles = dev_.transient("shadows.rt tiles", {visFormat, {(w + 7) / 8, (h + 7) / 8}});
     const rhi::RingAlloc pa = dev_.ring(sizeof(RtShadowParams), 16);
-    if (raw == nullptr || fin == nullptr || hist[0] == nullptr || hist[1] == nullptr || pa.ptr == nullptr) {
+    if (raw == nullptr || fin == nullptr || hist[0] == nullptr || hist[1] == nullptr || tiles == nullptr || pa.ptr == nullptr) {
         ++skipped_;
         return;
     }
@@ -222,6 +232,7 @@ void RtShadows::record(d3d9::PassContext& ctx, int stage) {
     push.h.passId = 0;
     push.params[0] = pa.ref.low();
     push.params[1] = pa.ref.high();
+    push.tiles = tileSkip() ? tiles->heapSampled() : 0u;
     const std::uint32_t gx = (w + 7) / 8, gy = (h + 7) / 8;
     {
         d3d9::RegionScope r(dev_, kNames[0]);
@@ -236,11 +247,14 @@ void RtShadows::record(d3d9::PassContext& ctx, int stage) {
         cl.transition(*rs.wrap(*hist[history_]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         cl.transition(*rawT, VK_IMAGE_LAYOUT_GENERAL);
         cl.bindPipeline(*pipeline_[0]);
-        rhi::Texture* const storage[] = {rawT};
+        rhi::Texture* tilesT = rs.wrap(*tiles);
+        cl.transition(*tilesT, VK_IMAGE_LAYOUT_GENERAL);
+        rhi::Texture* const storage[] = {rawT, tilesT};
         cl.setStorageTextures(storage);
         cl.setPushConstants(&push, sizeof(push));
         cl.dispatch(gx, gy, 1);
         cl.transition(*rawT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        cl.transition(*tilesT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
     pending_ = {epoch, 1, push, gx, gy, hist[cur], fin, cur, w, h, p.range[0]};
     lastWidth_ = w;

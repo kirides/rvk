@@ -20,15 +20,27 @@ struct RtShadowParams {
 struct RtShadowPush {
     RVK_PASS_PUSH_HEADER
     uint2 params;  // RtShadowParams address
-    uint2 pad;
+    uint tiles;    // bindless t2D slot of the tile classes (one texel per 8 x 8 group of the trace pass); 0 = none, every pixel is filtered
+    uint pad;
 };
 RVK_PUSH(RtShadowPush, pc);
 
 static const float RTS_SKY = 0.999;  // depth map values from here on are the cleared background
 
+// The tile classes: 1 = every ray of the 8 x 8 pixels reached the sun, 0 = every one was blocked, 0.5 = mixed. Where a tile and its 8 neighbours have the same class
+// (the filters reach 4 pixels: 3 + the temporal pass's 1), the filtered result is that value exactly: a weighted average of equal numbers.
+static const float RTS_TILE_MIXED = 0.5;
+
 RtShadowParams rtsParams() { return rvkPtr<RtShadowParams, 16>(pc.params).Get(); }
 
 int2 rtsClamp(RtShadowParams p, int2 q) { return clamp(q, int2(0, 0), int2(p.info.xy) - 1); }
+
+// one of the 9 tiles around `group` (i 0..8); 2 = no tile classes this frame
+float rtsTile(RtShadowParams p, uint2 group, uint i) {
+    if (pc.tiles == 0u) return 2.0;
+    int2 last = int2((p.info.xy + 7u) / 8u) - 1;
+    return rvkFetch2D(pc.tiles, clamp(int2(group) + int2(int(i % 3u), int(i / 3u)) - 1, int2(0, 0), last)).r;
+}
 
 float rtsDepthMap(RtShadowParams p, int2 q) { return rvkFetch2D(p.tex.x, rtsClamp(p, q)).r; }
 

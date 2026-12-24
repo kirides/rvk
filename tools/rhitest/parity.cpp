@@ -1586,10 +1586,10 @@ int run(rhi::Device& dev) {
         for (auto& e : m) {
             if (e.first == "XFX_PNTLIGHTCOUNT") e.second = "3";
         }
-        const std::string cl = std::string(kHookDefines) + "#define RVK_MV_CLUSTER 1\n#define RVK_MV_CL_REG 25\n#define RVK_MV_CL_COUNT 3\n#define RVK_MV_CL_PARAM 4\n";
+        const std::string cl = std::string(kHookDefines) + "#define RVK_MV_CLUSTER 1\n#define RVK_MV_CL_REG 25\n#define RVK_MV_CL_COUNT 3\n#define RVK_MV_CL_PARAM 4\n#define RVK_MV_PHYSICAL 1\n";
         testUberDraw(h, "light table, three slots", m, "PS_Default", cl, true, true, LightTableSpec{true, false});
         testUberDraw(h, "light table, physical", m, "PS_Default", cl, true, true, LightTableSpec{true, true});
-        testUberDraw(h, "light table, slots view", m, "PS_Default", cl, true, true, LightTableSpec{true, false, 2.0f});
+        testUberDraw(h, "light table, slots view", m, "PS_Default", cl + "#define RVK_MV_DEBUG_VIEWS 1\n", true, true, LightTableSpec{true, false, 2.0f});
         // lamp shadows (D3D12 defect 2026-11-08): the light.shadow image with several coloured lamps read through the cluster path (refilled slots + the baked-light term)
         // (a material without a normal map / tangent space: the lamps' colours reach the picture, the shadows change it)
         shader::MacroList ms = simpleRequest();

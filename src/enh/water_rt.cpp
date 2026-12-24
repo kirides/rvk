@@ -19,6 +19,7 @@
 #include "core/caps.h"
 #include "engine/hemisphere.h"
 #include "engine/scene_light.h"
+#include "enh/hit_lights.h"
 #include "enh/rhi_scope.h"
 #include "enh/rt_scene.h"
 #include "shader/embedded.h"
@@ -204,6 +205,7 @@ void WaterRt::record(d3d9::PassContext& ctx) {
     std::memcpy(p.sh, lit.sh, sizeof(p.sh));
     std::memcpy(p.sunColor, lit.sunColor, 16);
     std::memcpy(p.sunDir, lit.sunDir, 16);
+    if (p.trace[1] != 0 && (tweaks_ & 256) == 0) hitLights(dev_, p.lights);  // (they need shadow rays)
     for (std::uint32_t i = 0; i < n; ++i) {
         const Body& b = *list[i].second;
         p.plane[i][0] = b.plane[0];

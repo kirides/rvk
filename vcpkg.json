@@ -5,6 +5,7 @@
   "description": "Pure Vulkan renderer for Risen (Enhanced, x64)",
   "builtin-baseline": "29718cfec805208b4e2d80ed91e681143b488dd7",
   "dependencies": [
+    "d3d12-memory-allocator",
     "directx-dxc",
     "directx12-agility",
     {

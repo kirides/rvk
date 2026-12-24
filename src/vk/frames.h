@@ -91,6 +91,7 @@ private:
     std::uint32_t slot() const { return static_cast<std::uint32_t>(frameValue_ % kInFlight); }
     bool newChunk(VkDeviceSize minSize);
     void runRetired(std::uint64_t completed);
+    void trimRing();
 
     Context* ctx_ = nullptr;
     VkSemaphore timeline_ = VK_NULL_HANDLE;
@@ -104,9 +105,12 @@ private:
     rhi::RingChunkState ownRing_;
     rhi::RingChunkState* ring_ = &ownRing_;
 
-    std::vector<Chunk> chunks_;
+    std::vector<Chunk> chunks_;  // (an entry with a null buffer was trimmed: newChunk uses it again, the indices stay)
     std::vector<std::size_t> freeChunks_;
     std::size_t currentChunk_ = SIZE_MAX;
+    // trimRing: the fewest chunks that stayed idle through a frame since the window began
+    std::size_t idleMin_ = SIZE_MAX;
+    std::uint64_t trimWindow_ = 0;  // GetTickCount64
 
     std::mutex retireMutex_;
     std::vector<std::pair<std::uint64_t, std::function<void()>>> retired_;

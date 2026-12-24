@@ -996,6 +996,33 @@ RendererSettings registerRendererSettings(Registry& reg) {
         .page = "System",
         .section = "Hardware",
     });
+    r.serializeSubmits = &reg.add({
+        .key = "vulkan.serialize_submits",
+        .label = "Send frames one at a time",
+        .category = "Hardware",
+        .tab = kTabSystem,
+        .description = "Hands a frame to the graphics card only after it has finished the one before. Costs frame rate. Try it if the "
+                       "graphics driver stops responding (a frozen picture, then an error) soon after a game is loaded, which "
+                       "some older cards do.",
+        .type = Type::Bool,
+        .defaultValue = 0,
+        .flags = Flag::Advanced,
+        .page = "System",
+        .section = "Hardware",
+    });
+    r.robustAccess = &reg.add({
+        .key = "vulkan.robust_access",
+        .label = "Checked memory access",
+        .category = "Hardware",
+        .tab = kTabSystem,
+        .description = "The graphics card checks that shaders stay inside the buffers and images they read. Try it if the game "
+                       "crashes the graphics driver. Vulkan only (Direct3D 12 always checks). Takes effect at the next start.",
+        .type = Type::Bool,
+        .defaultValue = 0,
+        .flags = Flag::Restart | Flag::Advanced,
+        .page = "System",
+        .section = "Hardware",
+    });
     r.exclusiveAcquire = &reg.add({
         .key = "vulkan.exclusive_acquire",
         .label = "Vulkan exclusive mode",
@@ -1262,11 +1289,11 @@ RendererSettings registerRendererSettings(Registry& reg) {
                        "screen-space fallback, 8 hits unshaded, 16 one-query traces (no opaque-first split), "
                        "32 compare one-query vs opaque-first on the same ray (differing reflection = magenta, exact tie = yellow, shadow = cyan; "
                        "rvk.log `enh: water.rt: compare` on Vulkan; 16 + 32 = the one query against itself), 64 the RT scene's "
-                       "hardware batches take the bytecode fallback material (the pre-fix behaviour, A/B), 128 the RT sun shadows trace opaque first (rvkRtVisibilityOpaqueFirst; default one query: no gain measured, A/B).",
+                       "hardware batches take the bytecode fallback material (the pre-fix behaviour, A/B), 128 the RT sun shadows trace opaque first (rvkRtVisibilityOpaqueFirst; default one query: no gain measured, A/B), 256 no point lights at the reflections' hits.",
         .type = Type::Int,
         .defaultValue = 0,
         .min = 0,
-        .max = 255,
+        .max = 511,
         .flags = Flag::NoAB | Flag::Hidden | Flag::Debug,
         .page = "Debug", .section = "Debug views",
     });
@@ -1405,6 +1432,18 @@ RendererSettings registerRendererSettings(Registry& reg) {
         .optionLabels = {"Sky only", "World"},
         .flags = Flag::Advanced,
         .needs = {{"water.enabled", "true", false, true}},
+        .page = "Water & Materials", .section = "Water",
+    });
+    r.waterMirror = &reg.add({
+        .key = "water.mirror",
+        .label = "Mirror on calm water",
+        .category = "Water",
+        .description = "Without ray-traced reflections: the nearest lake, pond or sea mirrors the shore, trees and ships on screen "
+                       "whole and steady, instead of searching for them pixel by pixel. No effect with ray-traced reflections.",
+        .type = Type::Bool,
+        .defaultValue = true,
+        .flags = Flag::Advanced,
+        .needs = {{"water.enabled", "true", false, true}, {"water.reflections", "ssr", false, true}},
         .page = "Water & Materials", .section = "Water",
     });
     r.waterWindDirection = &reg.add({
@@ -1951,7 +1990,7 @@ RendererSettings registerRendererSettings(Registry& reg) {
         .defaultValue = 0,
         .options = {"off", "clusters", "slots", "shadows", "bake", "prebake", "path"},
         .optionLabels = {"Off", "Cluster counts", "Slots filled", "Light shadows", "Baked light shadow", "Colour before the baked-light shadow", "Cluster path used"},
-        .flags = Flag::NoAB | Flag::Debug,
+        .flags = Flag::Restart | Flag::NoAB | Flag::Debug,
         .page = "Debug", .section = "Clustered lights",
     });
     r.lightingClusterBuild = &reg.add({

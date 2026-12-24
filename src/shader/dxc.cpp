@@ -609,6 +609,23 @@ Result compile(const Request& request) {
 
 namespace {
 
+// The position of a vertex shader decorated Invariant: the z pre-pass and the solid pass compute it in different modules and compare the depths for equality.
+// `precise` in the HLSL is not enough: DXC does not carry it into called functions in its SPIR-V output (microsoft/DirectXShaderCompiler #8423). DXIL keeps it.
+// (Done on the finished module: [[vk::ext_decorate]] on the output struct's member also marks the struct's local copies, which SPIR-V forbids.)
+void markPositionInvariant(std::vector<std::uint32_t>& words) {
+    constexpr std::uint32_t kOpDecorate = 71, kOpFunction = 54, kBuiltIn = 11, kPosition = 0, kInvariant = 18;
+    for (std::size_t i = 5; i < words.size();) {
+        const std::uint32_t op = words[i] & 0xffffu, count = words[i] >> 16;
+        if (count == 0 || i + count > words.size() || op == kOpFunction) return;
+        if (op == kOpDecorate && count == 4 && words[i + 2] == kBuiltIn && words[i + 3] == kPosition) {
+            const std::uint32_t add[3] = {(3u << 16) | kOpDecorate, words[i + 1], kInvariant};
+            words.insert(words.begin() + static_cast<std::ptrdiff_t>(i + count), add, add + 3);
+            return;
+        }
+        i += count;
+    }
+}
+
 Result compileNow(const Request& request) {
     RVK_ZONE("shader::dxc compile");
     Result result;
@@ -639,6 +656,7 @@ Result compileNow(const Request& request) {
             if (request.target == Target::Spirv) {
                 result.words.resize(payload.size() / 4);
                 std::memcpy(result.words.data(), payload.data(), result.words.size() * 4);
+                markPositionInvariant(result.words);
             } else {
                 result.bytes = std::move(payload);
                 if (result.bytes.size() >= 20 && std::memcmp(result.bytes.data(), "DXBC", 4) == 0) {
@@ -704,6 +722,7 @@ Result compileNow(const Request& request) {
         }
         result.words.resize(size / 4);
         std::memcpy(result.words.data(), data, size);
+        markPositionInvariant(result.words);  // (the disk cache keeps DXC's own output)
     } else {
         result.bytes.assign(data, data + size);
         // DXBC container: 'DXBC', 16 bytes of digest (all zero = not signed: dxil.dll was not found next to dxcompiler.dll)
