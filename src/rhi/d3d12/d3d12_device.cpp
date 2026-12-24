@@ -10,6 +10,7 @@
 #include <dxgi1_6.h>
 #include "rhi/d3d12/d3d12_test_hooks.h"
 #include <wrl/client.h>
+#include <D3D12MemAlloc.h>
 
 #include <algorithm>
 #include <array>
@@ -397,6 +398,7 @@ public:
 private:
     D3D12DeviceImpl& dev_;
     BufferDesc desc_;
+    ComPtr<D3D12MA::Allocation> memory_;  // its share of a heap (null = a committed resource); declared before the resource: released after it
     ComPtr<ID3D12Resource> resource_;
     void* mapped_ = nullptr;
     std::uint32_t slot_ = 0;    // the ByteAddressBuffer SRV
@@ -428,6 +430,7 @@ public:
 private:
     D3D12DeviceImpl& dev_;
     TextureDesc desc_;
+    ComPtr<D3D12MA::Allocation> memory_;  // (as D3DBuffer's)
     ComPtr<ID3D12Resource> resource_;
     std::uint32_t slot_ = 0;
     std::vector<std::uint32_t> layerSlots_;  // 2D arrays: the Texture2D SRV of each layer, created on demand
@@ -618,6 +621,7 @@ public:
         bool viaFactory = false;
         RVK_HR(makeDevice(adapter.Get(), IID_PPV_ARGS(&device_), &viaFactory), "D3D12CreateDevice");
         gpuevents::record(gpuevents::Kind::DeviceCreated, "d3d12");
+        createMemoryAllocator(adapter.Get());
         caps_.agilitySdkVersion = viaFactory ? sdk.version : 0;
         spdlog::info("d3d12: device from {}", viaFactory ? std::format("the Agility SDK {} factory", sdk.version) : std::string("the system runtime"));
         if (layer) {
@@ -1177,6 +1181,35 @@ public:
         if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, state, nullptr, IID_PPV_ARGS(&r)))) return nullptr;
         return r;
     }
+    // Buffers and sampled textures share 16 MiB heaps (D3D12 Memory Allocator): a committed resource is a heap of its own, a kernel call to make and free and at least
+    // 64 KiB. Render targets, depth buffers and storage images stay committed: few, large, and placed ones would need a clear / discard before their first use.
+    // RVK_D3D12_SUBALLOC=0: every resource committed (A/B)
+    void createMemoryAllocator(IDXGIAdapter* adapter) {
+        char e[8]{};
+        if (GetEnvironmentVariableA("RVK_D3D12_SUBALLOC", e, sizeof e) > 0 && e[0] == '0') return;
+        D3D12MA::ALLOCATOR_DESC ad{};
+        ad.pDevice = device_.Get();
+        ad.pAdapter = adapter;
+        ad.PreferredBlockSize = 16ull << 20;
+        ad.Flags = D3D12MA::ALLOCATOR_FLAG_DEFAULT_POOLS_NOT_ZEROED;
+        if (FAILED(D3D12MA::CreateAllocator(&ad, &memory_))) {
+            memory_.Reset();
+            spdlog::warn("d3d12: no memory allocator: every resource gets a heap of its own");
+        }
+    }
+    // `suballocate` = from a shared heap when there is one; a failure there falls back to a committed resource
+    HRESULT createResource(D3D12_HEAP_TYPE heap, const D3D12_RESOURCE_DESC& rd, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, bool suballocate,
+                           ComPtr<D3D12MA::Allocation>& allocation, ComPtr<ID3D12Resource>& resource) {
+        if (memory_ && suballocate) {
+            D3D12MA::ALLOCATION_DESC ad{};
+            ad.HeapType = heap;
+            if (SUCCEEDED(memory_->CreateResource(&ad, &rd, state, clear, allocation.ReleaseAndGetAddressOf(), IID_PPV_ARGS(resource.ReleaseAndGetAddressOf())))) return S_OK;
+            allocation.Reset();
+        }
+        D3D12_HEAP_PROPERTIES hp{};
+        hp.Type = heap;
+        return device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, state, clear, IID_PPV_ARGS(resource.ReleaseAndGetAddressOf()));
+    }
     // the ExecuteIndirect signature of indexed draws `stride` bytes apart (one D3D12_DRAW_INDEXED_ARGUMENTS each; no root arguments)
     ID3D12CommandSignature* drawIndexedSignature(std::uint32_t stride) {
         auto it = drawSignatures_.find(stride);
@@ -1391,6 +1424,7 @@ private:
 
     ComPtr<IDXGIFactory2> factory_;
     ComPtr<ID3D12Device> device_;
+    ComPtr<D3D12MA::Allocator> memory_;  // (each allocation keeps it alive)
     ComPtr<ID3D12Device5> device5_;  // DXR (null without DeviceDesc::rayTracing / tier 1.1)
     std::map<std::uint32_t, ComPtr<ID3D12CommandSignature>> drawSignatures_;
     ComPtr<ID3D12CommandQueue> queue_;
@@ -1432,7 +1466,7 @@ bool D3DBuffer::create() {
     const bool writable = (desc_.usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) != 0 && (hp.Type == D3D12_HEAP_TYPE_DEFAULT || gpuUpload) && !arena;
     if (writable) rd.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     state = hp.Type == D3D12_HEAP_TYPE_UPLOAD ? D3D12_RESOURCE_STATE_GENERIC_READ : hp.Type == D3D12_HEAP_TYPE_GPU_UPLOAD && desc_.memory == Memory::Readback ? D3D12_RESOURCE_STATE_COMMON : hp.Type == D3D12_HEAP_TYPE_READBACK ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COMMON;
-    const HRESULT hr0 = dev_.device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, state, nullptr, IID_PPV_ARGS(&resource_));
+    const HRESULT hr0 = dev_.createResource(hp.Type, rd, state, nullptr, true, memory_, resource_);
     if (FAILED(hr0)) {
         dev_.checkRemoved(hr0, "CreateCommittedResource");
         spdlog::error("d3d12: CreateCommittedResource (buffer '{}', {} bytes, heap {}) failed (0x{:08x})", desc_.name != nullptr ? desc_.name : "?", rd.Width, static_cast<int>(hp.Type), static_cast<unsigned>(hr0));
@@ -1469,10 +1503,11 @@ D3DBuffer::~D3DBuffer() {
     if (dev_.gameMode()) {
         // the GPU may still read it in the frames in flight: the resource and its heap slots go when the frame being recorded has completed
         D3D12DeviceImpl* d = &dev_;
-        dev_.retire([d, r = std::move(resource_), a = slot_, b = slotRw_]() mutable {
+        dev_.retire([d, m = std::move(memory_), r = std::move(resource_), a = slot_, b = slotRw_]() mutable {
             d->srvAlloc().release(a);
             d->srvAlloc().release(b);
             r.Reset();
+            m.Reset();
         });
         return;
     }
@@ -1492,8 +1527,6 @@ bool D3DTexture::create() {
         desc_.extent.depth = 1;
     }
     const bool volume = desc_.type == VK_IMAGE_TYPE_3D;
-    D3D12_HEAP_PROPERTIES hp{};
-    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC rd{};
     rd.Dimension = volume ? D3D12_RESOURCE_DIMENSION_TEXTURE3D : D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     rd.Width = desc_.extent.width;
@@ -1518,7 +1551,7 @@ bool D3DTexture::create() {
         cv.Format = toDxgi(desc_.format);
         if (isDepth(desc_.format)) cv.DepthStencil = {1.0f, 0};
     }
-    if (FAILED(dev_.device()->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, target ? &cv : nullptr, IID_PPV_ARGS(&resource_)))) return false;
+    if (FAILED(dev_.createResource(D3D12_HEAP_TYPE_DEFAULT, rd, D3D12_RESOURCE_STATE_COMMON, target ? &cv : nullptr, rd.Flags == D3D12_RESOURCE_FLAG_NONE, memory_, resource_))) return false;
     if (desc_.name != nullptr) resource_->SetName(widen(desc_.name).c_str());
     if ((desc_.usage & VK_IMAGE_USAGE_SAMPLED_BIT) != 0) {
         if (isArray()) {  // (no whole-array view: heapSampled is layer 0, see rhi.h)
@@ -1573,9 +1606,10 @@ D3DTexture::~D3DTexture() {
         D3D12DeviceImpl* d = &dev_;
         std::vector<std::uint32_t> slots = layerSlots_;
         if (!isArray()) slots.push_back(slot_);
-        dev_.retire([d, r = std::move(resource_), slots = std::move(slots)]() mutable {
+        dev_.retire([d, m = std::move(memory_), r = std::move(resource_), slots = std::move(slots)]() mutable {
             for (std::uint32_t sl : slots) d->srvAlloc().release(sl);
             r.Reset();
+            m.Reset();
         });
         return;
     }

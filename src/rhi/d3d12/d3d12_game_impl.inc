@@ -1358,6 +1358,13 @@ void D3D12DeviceImpl::logMemoryStats() {
                          mib(vramDedicated_), mib(nonLocal.CurrentUsage), mib(nonLocal.Budget), local.CurrentUsage > local.Budget ? " (OVER BUDGET)" : "");
         }
     }
+    if (memory_) {
+        D3D12MA::Budget gpu{}, host{};
+        memory_->GetBudget(&gpu, &host);
+        const auto mib = [](std::uint64_t b) { return static_cast<double>(b) / 1048576.0; };
+        spdlog::info("perf: d3d12 allocator: video memory {} allocations {:.1f} MiB in {} heaps of {:.1f} MiB; system memory {} allocations {:.1f} MiB in {} heaps of {:.1f} MiB", gpu.Stats.AllocationCount,
+                     mib(gpu.Stats.AllocationBytes), gpu.Stats.BlockCount, mib(gpu.Stats.BlockBytes), host.Stats.AllocationCount, mib(host.Stats.AllocationBytes), host.Stats.BlockCount, mib(host.Stats.BlockBytes));
+    }
     spdlog::info("perf: d3d12 mesh arena {} blocks, {:.1f} MiB used of {:.1f} MiB; {} pipelines ({} PSOs built in {:.0f} ms of build time, {} pending, {} draws skipped while pending)", arena_.size(),
                  static_cast<double>(used) / 1048576.0, static_cast<double>(size) / 1048576.0, entries_.size(), psoBuilt_.load(), static_cast<double>(psoNs_.load()) * 1e-6,
                  psoPending_.load(), psoSkipped_.load());
