@@ -1434,6 +1434,18 @@ RendererSettings registerRendererSettings(Registry& reg) {
         .needs = {{"water.enabled", "true", false, true}},
         .page = "Water & Materials", .section = "Water",
     });
+    r.waterMirror = &reg.add({
+        .key = "water.mirror",
+        .label = "Mirror on calm water",
+        .category = "Water",
+        .description = "Without ray-traced reflections: the nearest lake, pond or sea mirrors the shore, trees and ships on screen "
+                       "whole and steady, instead of searching for them pixel by pixel. No effect with ray-traced reflections.",
+        .type = Type::Bool,
+        .defaultValue = true,
+        .flags = Flag::Advanced,
+        .needs = {{"water.enabled", "true", false, true}, {"water.reflections", "ssr", false, true}},
+        .page = "Water & Materials", .section = "Water",
+    });
     r.waterWindDirection = &reg.add({
         .key = "water.wind_direction",
         .label = "Wind direction",

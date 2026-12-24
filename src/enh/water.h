@@ -31,6 +31,7 @@
 #include "enh/sea_floor.h"
 #include "enh/shore_field.h"
 #include "enh/water_profile.h"
+#include "enh/water_mirror.h"
 #include "enh/water_rt.h"
 #include "shader/abi.h"
 
@@ -126,6 +127,7 @@ public:
         int debug = 0;             // water.debug: 0 off, 1 shore field, 2 depth, 3 normals, 4 reflection, 5 foam, 6 sea floor, 7 waves,
                                    // 8 reflection source
         int rtTier = 0;            // rt.reflections: 0 off (SSR), 1 low, 2 medium, 3 high (with ssr only)
+        bool mirror = true;        // water.mirror: the screen-space planar mirror for the nearest flat body (with ssr, without ray-traced reflections)
         int rtTweaks = 0;          // rt.reflection_tweaks (hidden): 1 cut-outs solid, 2 no shadow rays, 4 no SSR fallback, 8 unshaded
     };
 
@@ -206,6 +208,7 @@ private:
     Settings settings_;
     bool failed_ = false;
     std::shared_ptr<d3d9::Shader> oceanVs_, ps_;
+    std::unique_ptr<WaterMirror> mirror_;  // the screen-space planar mirror (water.mirror), where rays do not reflect
     std::unique_ptr<WaterRt> rtRefl_;     // the ray-traced reflections' pass (rt.reflections)
     std::unordered_set<std::uint64_t> meshVsRegistered_;  // engine water VS hashes whose pipelines with ps_ are prebuilt
     std::unordered_set<std::uint64_t> loggedModels_;      // engine PS hashes logged (model or "not a known water shader")

@@ -784,7 +784,7 @@ bool HalDevice::create(const Options& options, const eCAPIDevice::eSAPIStartPara
     // enhanced water (enh/water.h, docs/research/water.md): a draw replacer, live settings
     water_ = std::make_unique<enh::Water>(dev_, rtScene_.get());
     if (rs.waterEnabled != nullptr) {
-        for (settings::Setting* s : {rs.waterEnabled, rs.waterQuality, rs.waterReflections, rs.waterOcean, rs.waterOceanQuality,
+        for (settings::Setting* s : {rs.waterEnabled, rs.waterQuality, rs.waterReflections, rs.waterMirror, rs.waterOcean, rs.waterOceanQuality,
                                      rs.waterSeaState, rs.waterWindDirection, rs.waterWaveScale,
                                      rs.waterDebug, rs.rtReflections, rs.rtReflectionTweaks}) {
             if (s != nullptr) reg.onChange(*s, [this](const settings::Setting&) { applyWater(); }, this);
@@ -1072,6 +1072,7 @@ void HalDevice::applyWater() {
     const std::string_view q = rs.waterQuality->asEnum();
     s.quality = q == "low" ? 0 : q == "high" ? 2 : 1;
     s.ssr = rs.waterReflections->asEnum() == "ssr";
+    s.mirror = rs.waterMirror == nullptr || rs.waterMirror->asBool();
     const std::string_view oc = rs.waterOcean->asEnum();
     s.ocean = oc == "off" ? 0 : oc == "gerstner" ? 1 : 2;
     s.oceanWaves = s.ocean != 0;

@@ -23,6 +23,7 @@
 #include "enh/sdsm_gpu.h"
 #include "enh/shadows.h"
 #include "enh/water.h"
+#include "enh/water_mirror.h"
 #include "enh/water_rt.h"
 #include "gpuscene/cluster_table.h"
 #include "gpuscene/instance_buffer.h"
@@ -201,6 +202,10 @@ END(FoamPush, Push, enh::OceanFoamPush)
 BLOCK(MipPush, Push, enh::OceanMipPush)
 PH F(uint4, info, 1)
 END(MipPush, Push, enh::OceanMipPush)
+
+BLOCK(WaterMirrorPush, Push, enh::WaterMirrorPush)
+PH F(uint4, tex, 1) F(uint4, dims, 1) F(float4, plane, 1) F(uint2, keys, 1) F(uint, mode, 1) F(uint, pad, 1)
+END(WaterMirrorPush, Push, enh::WaterMirrorPush)
 
 BLOCK(WaterRtPush, Push, enh::WaterRtPush)
 PH F(uint2, params, 1) F(uint2, pad, 1)
@@ -394,7 +399,7 @@ std::span<const Block> blocks() {
         REG(PostGlowPush, Push, native::PostGroupPush) REG(PostBloomPush, Push, native::PostGroupPush) REG(PostDofMidPush, Push, native::PostGroupPush)
         REG(RtDebugPush, Push, enh::RtDebugPush) REG(SkinPush, Push, abi::SkinPush) REG(TreeWindPush, Push, abi::SkinPush) REG(RtInstanceBuildPush, Push, abi::SkinPush) REG(RtShadowPush, Push, enh::RtShadowPush) REG(UpscalePush, Push, abi::DepthPrepPush)
         REG(ExposurePush, Push, abi::ExposurePush) REG(OceanPush, Push, enh::OceanPush) REG(FoamPush, Push, enh::OceanFoamPush) REG(MipPush, Push, enh::OceanMipPush)
-        REG(WaterRtPush, Push, enh::WaterRtPush) REG(WetPush, Push, enh::WetShorePush)
+        REG(WaterMirrorPush, Push, enh::WaterMirrorPush) REG(WaterRtPush, Push, enh::WaterRtPush) REG(WetPush, Push, enh::WetShorePush)
         REG(RvkFrameData, Ptr, abi::FrameBlock) REG(RvkStageData, Ptr, StageConstsLayout) REG(RvkDrawData, Ptr, abi::DrawBlock) REG(RvkDrawRecord, Ptr, abi::DrawRecord)
         REG(RvkViewBlock2, Ptr, abi::ViewBlock2) REG(RvkRtRecordData, Ptr, abi::RtGeometryRecord) REG(RvkRtSegmentData, Ptr, abi::RtMaterialSegment)
         REG(RvkGiVolumeData, Ptr, enh::GiVolumeHeader) REG(GiPassParamsData, Ptr, enh::GiPassParams) REG(GiRefParamsData, Ptr, enh::GiRefParams)

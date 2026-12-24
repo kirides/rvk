@@ -78,6 +78,12 @@ uint rvkRwAtomicAdd(RvkAddr a, uint v) {
     InterlockedAdd(p.Get(), v, orig);
     return orig;
 }
+uint rvkRwAtomicMin(RvkAddr a, uint v) {
+    uint orig;
+    vk::BufferPointer<uint, 4> p = vk::BufferPointer<uint, 4>(a);
+    InterlockedMin(p.Get(), v, orig);
+    return orig;
+}
 uint rvkRwAtomicMax(RvkAddr a, uint v) {
     uint orig;
     vk::BufferPointer<uint, 4> p = vk::BufferPointer<uint, 4>(a);
@@ -129,6 +135,11 @@ void rvkRwStore(RvkAddr a, T v) { rvkHeapRwBuffer(a.slot).Store<T>(a.offset, v);
 uint rvkRwAtomicAdd(RvkAddr a, uint v) {
     uint orig;
     rvkHeapRwBuffer(a.slot).InterlockedAdd(a.offset, v, orig);
+    return orig;
+}
+uint rvkRwAtomicMin(RvkAddr a, uint v) {
+    uint orig;
+    rvkHeapRwBuffer(a.slot).InterlockedMin(a.offset, v, orig);
     return orig;
 }
 uint rvkRwAtomicMax(RvkAddr a, uint v) {

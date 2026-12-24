@@ -410,6 +410,7 @@ struct RendererSettings {
     // enhanced water (enh/water.h, docs/research/water.md)
     Setting* waterEnabled = nullptr;      // water.enabled
     Setting* waterQuality = nullptr;      // water.quality: "low", "medium", "high"
+    Setting* waterMirror = nullptr;       // water.mirror: the screen-space planar mirror where nothing is ray traced
     Setting* waterReflections = nullptr;  // water.reflections: "sky" (cube only), "ssr"
     Setting* waterOcean = nullptr;        // water.ocean: "off", "gerstner", "fft" (the open sea's wave grid + lower coast)
     Setting* waterOceanQuality = nullptr; // water.ocean_quality: "low", "medium", "high" (FFT tiles)
