@@ -13,6 +13,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include "core/settings.h"
 #include "engine/window_mode.h"
 #include "hal/vulkan/hal_vulkan.h"
 #include "rhi/game_device.h"
@@ -197,12 +198,27 @@ bEResult HalInstance::GetModeDesc(unsigned long, unsigned long a1, eCGfxShared::
     return bEResult_Ok;
 }
 
+namespace {
+// the game can not go on without a device: say why instead of ending without a word (only with the game in front, like Device::holdAfterLoss: never in a background test)
+void showStartError(HWND window) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    if (window == nullptr || pid != GetCurrentProcessId() || GetEnvironmentVariableA("RVK_NO_LOSS_DIALOG", nullptr, 0) != 0) return;
+    const bool d3d12 = settings::renderer().api != nullptr && settings::renderer().api->startValue() != 0.0;
+    std::wstring text = L"The renderer could not start on this graphics card or driver. The reason is in bin\\rvk\\rvk.log.\n\n";
+    if (d3d12) text += L"Direct3D 12 is selected: to go back to Vulkan, delete the line \"api\" under [vulkan] in bin\\rvk\\settings.toml.\n\n";
+    text += L"The game will now close.";
+    MessageBoxW(window, text.c_str(), L"Risen Enhanced Graphics", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+}
+}  // namespace
+
 bEResult HalInstance::CreateDevice(unsigned long, eCAPIDevice::eSAPIStartParameters const& a1, eCAPIDevice** a2) {
     if (a2 == nullptr) return bEResult_False;
     *a2 = nullptr;
     auto* device = new HalDevice();
     if (!device->create(options_, a1)) {
-        spdlog::error("hal: Vulkan device creation failed");
+        spdlog::error("hal: the graphics device could not be created");
+        showStartError(a1.window);
         delete device;
         return bEResult_False;
     }

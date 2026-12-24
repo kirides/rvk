@@ -1001,6 +1001,38 @@ public:
     bool renderAndPresent(Swapchain& swapchain, const std::function<void(CommandList&, Texture&)>& record) override;
     IDXGIFactory2* factory() { return factory_.Get(); }
     ID3D12CommandQueue* queue() { return queue_.Get(); }
+    // d3d12Usable: a small swapchain on a hidden window. It fails when dxgi.dll does not belong to d3d12.dll (DXVK's dxgi.dll without VKD3D-Proton), which nothing
+    // before the first present would notice
+    bool canPresent(std::string* reason) {
+        const HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 64, 64, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (window == nullptr) return true;  // (says nothing about the swapchain)
+        DXGI_SWAP_CHAIN_DESC1 sd{};
+        sd.Width = sd.Height = 64;
+        sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        sd.SampleDesc = {1, 0};
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.BufferCount = 3;
+        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        ComPtr<IDXGISwapChain1> sc;
+        ComPtr<IDXGISwapChain3> sc3;
+        HRESULT hr = factory_->CreateSwapChainForHwnd(queue_.Get(), window, &sd, nullptr, nullptr, &sc);
+        if (SUCCEEDED(hr)) hr = sc.As(&sc3);
+        sc3.Reset();
+        sc.Reset();
+        DestroyWindow(window);
+        if (SUCCEEDED(hr)) return true;
+        const auto path = [](const wchar_t* name) {
+            wchar_t p[MAX_PATH]{};
+            const HMODULE m = GetModuleHandleW(name);
+            return m != nullptr && GetModuleFileNameW(m, p, MAX_PATH) != 0 ? std::filesystem::path(p).string() : std::string("not loaded");
+        };
+        if (reason != nullptr) {
+            *reason = std::format("no swapchain can be created (0x{:08x}); the usual cause is a dxgi.dll that does not match d3d12.dll, such as DXVK's without VKD3D-Proton; loaded: {}, {}",
+                                  static_cast<unsigned>(hr), path(L"dxgi.dll"), path(L"d3d12.dll"));
+        }
+        return false;
+    }
 
     // ---- internals shared with the resources / the command list ----
     ID3D12Device* device() { return device_.Get(); }
@@ -2487,7 +2519,7 @@ bool d3d12Usable(int adapter, std::string* reason) {
     dd.name = "probe";
     const bool ok = probe.create(dd);
     if (!ok && reason != nullptr) *reason = "no adapter with feature level 12_0, Shader Model 6.6 and resource binding tier 3 (see the d3d12: lines above)";
-    return ok;
+    return ok && probe.canPresent(reason);
 }
 
 std::unique_ptr<Device> createD3D12Device(const DeviceDesc& desc) {
