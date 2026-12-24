@@ -12,11 +12,28 @@
 [[vk::image_format("rgba8")]] RWTexture2D<float4> outFinal : register(u0, space1);
 #endif
 
+groupshared uint gUniform;  // bit 0: every tile around is lit, bit 1: every one is blocked
+void rtsTileClass(RtShadowParams p, uint2 group, uint gi) {
+    if (gi == 0u) gUniform = 3u;
+    GroupMemoryBarrierWithGroupSync();
+    if (gi < 9u) {
+        float t = rtsTile(p, group, gi);
+        InterlockedAnd(gUniform, (t == 1.0 ? 1u : 0u) | (t == 0.0 ? 2u : 0u));
+    }
+    GroupMemoryBarrierWithGroupSync();
+}
+
 [numthreads(8, 8, 1)]
-void CSMain(uint3 id : SV_DispatchThreadID) {
+void CSMain(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint gi : SV_GroupIndex) {
     int2 q = int2(id.xy);
     RtShadowParams p = rtsParams();
+    rtsTileClass(p, group.xy, gi);
     if (q.x >= int(p.info.x) || q.y >= int(p.info.y)) return;
+    if (gUniform != 0u) {
+        // fully lit around (also the sky and what lies out of range: 1), or fully blocked: the filter has nothing to blur
+        outFinal[q] = float4(gUniform == 1u ? 1.0 : 0.0, 0.0, 0.0, 1.0);
+        return;
+    }
     RvkFrame f = rvkLoadFrame(pc.frame);
     float d = rtsDepthMap(p, q);
     float vz = d * f.cameraPos.w;

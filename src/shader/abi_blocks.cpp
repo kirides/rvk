@@ -179,7 +179,7 @@ PH F(uint2, table, 1) F(uint2, pad, 1)
 END(RtInstanceBuildPush, Push, abi::SkinPush)
 
 BLOCK(RtShadowPush, Push, enh::RtShadowPush)
-PH F(uint2, params, 1) F(uint2, pad, 1)
+PH F(uint2, params, 1) F(uint, tiles, 1) F(uint, pad, 1)
 END(RtShadowPush, Push, enh::RtShadowPush)
 
 BLOCK(UpscalePush, Push, abi::DepthPrepPush)

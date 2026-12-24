@@ -9,15 +9,15 @@
 // only .r is written / read: R8 where the GPU has the extended storage formats (RTS_R8, rt_shadows.cpp), else RGBA8
 #ifdef RTS_R8
 [[vk::image_format("r8")]] RWTexture2D<float4> outRaw : register(u0, space1);
+[[vk::image_format("r8")]] RWTexture2D<float4> outTiles : register(u1, space1);
 #else
 [[vk::image_format("rgba8")]] RWTexture2D<float4> outRaw : register(u0, space1);
+[[vk::image_format("rgba8")]] RWTexture2D<float4> outTiles : register(u1, space1);
 #endif
 
-[numthreads(8, 8, 1)]
-void CSMain(uint3 id : SV_DispatchThreadID) {
-    int2 q = int2(id.xy);
-    RtShadowParams p = rtsParams();
-    if (q.x >= int(p.info.x) || q.y >= int(p.info.y)) return;
+groupshared uint gSeen;  // bit 0: a pixel with light, bit 1: one with a blocked ray
+
+float rtsTrace(RtShadowParams p, int2 q) {
     RvkFrame f = rvkLoadFrame(pc.frame);
     float d = rtsDepthMap(p, q);
     float vz = d * f.cameraPos.w;
@@ -67,5 +67,20 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         }
         vis = sum / float(rays);
     }
-    outRaw[q] = float4(vis, 0.0, 0.0, 1.0);
+    return vis;
+}
+
+[numthreads(8, 8, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint gi : SV_GroupIndex) {
+    if (gi == 0u) gSeen = 0u;
+    GroupMemoryBarrierWithGroupSync();
+    int2 q = int2(id.xy);
+    RtShadowParams p = rtsParams();
+    if (q.x < int(p.info.x) && q.y < int(p.info.y)) {
+        float vis = rtsTrace(p, q);
+        outRaw[q] = float4(vis, 0.0, 0.0, 1.0);
+        InterlockedOr(gSeen, (vis > 0.0 ? 1u : 0u) | (vis < 1.0 ? 2u : 0u));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (gi == 0u && pc.tiles != 0u) outTiles[group.xy] = float4(gSeen == 1u ? 1.0 : gSeen == 2u ? 0.0 : RTS_TILE_MIXED, 0.0, 0.0, 1.0);
 }

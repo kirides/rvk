@@ -39,7 +39,8 @@ static_assert(sizeof(RtShadowParams) == 6 * 16);
 struct RtShadowPush {
     shader::abi::PassPushHeader h;
     std::uint32_t params[2];
-    std::uint32_t pad[2];
+    std::uint32_t tiles;  // bindless slot of the tile classes, 0 = none
+    std::uint32_t pad;
 };
 static_assert(sizeof(RtShadowPush) == 32 && sizeof(RtShadowPush) <= shader::abi::kPushConstantBudget);
 
