@@ -395,6 +395,12 @@ bool Context::createDevice(bool withRayTracing) {
     f2.features.shaderInt16 = sup2.features.shaderInt16;
     // 64-bit integers: the HLSL shaders build pointers from the (low, high) addresses in the FrameBlock / records (rvk_abi.hlsli rvkPtr)
     f2.features.shaderInt64 = sup2.features.shaderInt64;
+    // resource arrays indexed with a value that is not a constant: DXC declares these capabilities for the bindless heap and for arrays of storage images / buffers
+    // even where the index is uniform. Core features nearly every GPU has: each one the device supports is enabled
+    f2.features.shaderSampledImageArrayDynamicIndexing = sup2.features.shaderSampledImageArrayDynamicIndexing;
+    f2.features.shaderStorageImageArrayDynamicIndexing = sup2.features.shaderStorageImageArrayDynamicIndexing;
+    f2.features.shaderStorageBufferArrayDynamicIndexing = sup2.features.shaderStorageBufferArrayDynamicIndexing;
+    f2.features.shaderUniformBufferArrayDynamicIndexing = sup2.features.shaderUniformBufferArrayDynamicIndexing;
     features_.shaderInt64 = sup2.features.shaderInt64 == VK_TRUE;
     features_.samplerAnisotropy = sup2.features.samplerAnisotropy == VK_TRUE;
     // RVK_PASS_STATS=1 (debug, off = nothing exists): per-pass pipeline statistics + precise occlusion queries (vk/gputimer.*, docs/research/full-solid-pass.md)

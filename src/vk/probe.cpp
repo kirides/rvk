@@ -169,7 +169,9 @@ DeviceReport inspectImpl(VkPhysicalDevice pd) {
         r.extendedDynamicState = true;  // EDS1 and EDS2 (without the optional sub-features) are core in 1.3
         r.descriptorIndexing = f12.descriptorIndexing && f12.shaderSampledImageArrayNonUniformIndexing &&
                                f12.descriptorBindingSampledImageUpdateAfterBind && f12.descriptorBindingPartiallyBound &&
-                               f12.runtimeDescriptorArray && f12.descriptorBindingVariableDescriptorCount;
+                               f12.runtimeDescriptorArray && f12.descriptorBindingVariableDescriptorCount &&
+                               f12.descriptorBindingUpdateUnusedWhilePending;
+        r.shaderInt64 = f2.features.shaderInt64 == VK_TRUE;
         r.timelineSemaphore = f12.timelineSemaphore == VK_TRUE;
         r.scalarBlockLayout = f12.scalarBlockLayout == VK_TRUE;
         r.bufferDeviceAddress = f12.bufferDeviceAddress == VK_TRUE;
@@ -191,6 +193,7 @@ DeviceReport inspectImpl(VkPhysicalDevice pd) {
     // enabled unconditionally at device creation: without them vkCreateDevice would fail with no reason given
     require(r.scalarBlockLayout, "scalarBlockLayout");
     require(r.bufferDeviceAddress, "bufferDeviceAddress");
+    require(r.shaderInt64, "shaderInt64");  // (every HLSL shader builds its pointers from 64-bit addresses: rvk_abi.hlsli)
     require(r.textureCompressionBC, "textureCompressionBC");
     require(r.swapchain, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     return r;
