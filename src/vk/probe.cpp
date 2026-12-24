@@ -1,5 +1,7 @@
 #include "vk/probe.h"
 
+#include "vk/feature_off.h"
+
 #include <cstring>
 #include <format>
 
@@ -10,6 +12,7 @@ namespace rvk::vk {
 namespace {
 
 bool hasExtension(const std::vector<VkExtensionProperties>& exts, const char* name) {
+    if (extensionOff(name)) return false;  // (RVK_VK_OFF)
     for (const auto& e : exts) {
         if (std::strcmp(e.extensionName, name) == 0) {
             return true;
@@ -162,6 +165,7 @@ DeviceReport inspectImpl(VkPhysicalDevice pd) {
         VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f12};
         VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f11};
         vkGetPhysicalDeviceFeatures2(pd, &f2);
+        maskFeatures(&f2.features, &f11, &f12, &f13);
         r.shaderDrawParameters = f11.shaderDrawParameters == VK_TRUE;
         r.drawIndirectCount = f12.drawIndirectCount == VK_TRUE;
         r.dynamicRendering = f13.dynamicRendering == VK_TRUE;

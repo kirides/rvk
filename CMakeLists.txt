@@ -508,6 +508,8 @@ add_library(rvk_core STATIC
     src/vk/passes.h
     src/vk/presenter.cpp
     src/vk/presenter.h
+    src/vk/feature_off.cpp
+    src/vk/feature_off.h
     src/vk/probe.cpp
     src/vk/probe.h
     src/vk/raytracing.cpp

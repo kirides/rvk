@@ -1,4 +1,6 @@
 #include "vk/context.h"
+
+#include "vk/feature_off.h"
 #include "vk/pipeline.h"
 
 #include <windows.h>
@@ -23,6 +25,7 @@ namespace rvk::vk {
 namespace {
 
 bool hasExtension(const std::vector<VkExtensionProperties>& exts, const char* name) {
+    if (extensionOff(name)) return false;  // (RVK_VK_OFF)
     return std::ranges::any_of(exts, [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, name) == 0; });
 }
 
@@ -372,6 +375,8 @@ bool Context::createDevice(bool withRayTracing) {
     VkPhysicalDeviceVulkan11Features sup11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &sup12};
     VkPhysicalDeviceFeatures2 sup2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &sup11};
     vkGetPhysicalDeviceFeatures2(physical_, &sup2);
+    maskFeatures(&sup2.features, &sup11, &sup12, nullptr);
+    if (!featuresOff().empty()) spdlog::warn("vulkan: RVK_VK_OFF={}: these optional features are treated as missing", featuresOff());
 
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     f2.features.textureCompressionBC = VK_TRUE;
@@ -447,6 +452,7 @@ bool Context::createDevice(bool withRayTracing) {
     {
         VkPhysicalDeviceFeatures2 q13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &sup13};
         vkGetPhysicalDeviceFeatures2(physical_, &q13);
+        maskFeatures(nullptr, nullptr, nullptr, &sup13);
     }
     f13.shaderIntegerDotProduct = sup13.shaderIntegerDotProduct;
     f13.subgroupSizeControl = sup13.subgroupSizeControl;
