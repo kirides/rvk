@@ -40,6 +40,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     a = rvkFetch2D(p.tex.x, texel(uv, sceneSize)).rgb * 0.25 + a;
     a = rvkFetch2D(p.tex.x, texel(uv + c, sceneSize)).rgb * 0.25 + a;
     a = rvkFetch2D(p.tex.x, texel(uv + float2(0.0, c.y), sceneSize)).rgb * 0.25 + a;
+    if (any((asuint(a) & 0x7F800000u) == 0x7F800000u)) a = float3(0.0, 0.0, 0.0);  // (a NaN / Inf texel must not glow: post_lum_tile.comp)
     const float avg = rvkFetch2D(p.tex.y, int2(0, 0)).x;
     const float w = (1.0 / avg) * p.ps.x;
     a *= w;

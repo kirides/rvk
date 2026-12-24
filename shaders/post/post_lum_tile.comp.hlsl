@@ -38,7 +38,10 @@ void CSMain(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
     a += rvkFetch2D(p.tex.x, texel(uv, sceneSize)).rgb * 0.25;
     a += rvkFetch2D(p.tex.x, texel(uv + c, sceneSize)).rgb * 0.25;
     a += rvkFetch2D(p.tex.x, texel(uv + float2(0.0, c.y), sceneSize)).rgb * 0.25;
-    const float lum = dot(a, float3(0.300000012, 0.589999974, 0.109999999)) + 9.99999975e-06;
+    // a NaN / Inf texel of the HDR scene would make the whole average (and through the adaptation the next frames' exposure) NaN / Inf: it is metered as
+    // black, finite values are capped at the fp16 maximum. The exponent bits are tested: max() / isnan() do not absorb NaN reliably on SPIR-V
+    const float lumRaw = dot(a, float3(0.300000012, 0.589999974, 0.109999999));
+    const float lum = ((asuint(lumRaw) & 0x7F800000u) == 0x7F800000u ? 0.0 : min(lumRaw, 65504.0)) + 9.99999975e-06;
     tile[t] = log2(lum) * 0.693147182;
     GroupMemoryBarrierWithGroupSync();
     // 8x8 -> 4x4 -> 2x2 -> 1x1 (aligned 2x2 boxes)
