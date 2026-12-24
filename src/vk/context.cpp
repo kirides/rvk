@@ -103,6 +103,7 @@ bool Context::create(const ContextOptions& options) {
         spdlog::error("vulkan: loader version {} < 1.3", versionString(volkGetInstanceVersion()));
         return false;
     }
+    robustAccess_ = options.robustAccess;
     if (!createInstance(options) || !pickPhysicalDevice(options)) {
         destroy();
         return false;
@@ -406,6 +407,7 @@ bool Context::createDevice(bool withRayTracing) {
     f2.features.shaderStorageImageArrayDynamicIndexing = sup2.features.shaderStorageImageArrayDynamicIndexing;
     f2.features.shaderStorageBufferArrayDynamicIndexing = sup2.features.shaderStorageBufferArrayDynamicIndexing;
     f2.features.shaderUniformBufferArrayDynamicIndexing = sup2.features.shaderUniformBufferArrayDynamicIndexing;
+    f2.features.robustBufferAccess = robustAccess_ && sup2.features.robustBufferAccess == VK_TRUE ? VK_TRUE : VK_FALSE;
     features_.shaderInt64 = sup2.features.shaderInt64 == VK_TRUE;
     features_.samplerAnisotropy = sup2.features.samplerAnisotropy == VK_TRUE;
     // RVK_PASS_STATS=1 (debug, off = nothing exists): per-pass pipeline statistics + precise occlusion queries (vk/gputimer.*, docs/research/full-solid-pass.md)
@@ -465,6 +467,7 @@ bool Context::createDevice(bool withRayTracing) {
     f2.pNext = &f11;
     f11.pNext = &f12;
     f12.pNext = &f13;
+    f13.robustImageAccess = robustAccess_ ? sup13.robustImageAccess : VK_FALSE;
     void** tail = &f13.pNext;
 
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eds3{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
@@ -526,13 +529,20 @@ bool Context::createDevice(bool withRayTracing) {
         VkPhysicalDeviceRobustness2FeaturesEXT q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
         VkPhysicalDeviceFeatures2 qf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &q};
         vkGetPhysicalDeviceFeatures2(physical_, &qf);
-        if (q.nullDescriptor) {
-            rob2.nullDescriptor = VK_TRUE;
-            features_.robustness2NullDescriptor = true;
+        const bool robust2 = robustAccess_ && f2.features.robustBufferAccess == VK_TRUE && q.robustBufferAccess2 == VK_TRUE;
+        if (q.nullDescriptor || robust2) {
+            rob2.nullDescriptor = q.nullDescriptor;
+            features_.robustness2NullDescriptor = q.nullDescriptor == VK_TRUE;
+            rob2.robustBufferAccess2 = robust2 ? VK_TRUE : VK_FALSE;
+            rob2.robustImageAccess2 = robust2 ? q.robustImageAccess2 : VK_FALSE;
             enabled.push_back(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
             *tail = &rob2;
             tail = &rob2.pNext;
         }
+    }
+    if (robustAccess_) {
+        spdlog::info("vulkan: robust access: buffers {}, images {}", rob2.robustBufferAccess2 ? "on (robustness2)" : f2.features.robustBufferAccess ? "on" : "not supported",
+                     rob2.robustImageAccess2 ? "on (robustness2)" : f13.robustImageAccess ? "on" : "not supported");
     }
     if (features_.memoryBudget) {
         enabled.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);

@@ -551,6 +551,7 @@ bool HalDevice::create(const Options& options, const eCAPIDevice::eSAPIStartPara
     o.d3d12Messages = options.d3d12Messages;
     o.d3d12Dred = options.d3d12Dred;
     o.allowRayTracing = rs.rtAllow == nullptr || rs.rtAllow->startValue() != 0.0;
+    o.robustAccess = rs.robustAccess != nullptr && rs.robustAccess->startValue() != 0.0;
     // the frame generation swapchain needs three more queues than the floor's one (vk/fg_swapchain.h): requested whenever the frame
     // generation DLL is installed, so that framegen.mode can be switched at run time (queues nobody uses cost nothing)
     {

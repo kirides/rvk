@@ -26,6 +26,9 @@ struct ContextOptions {
     // enable the ray tracing tier (acceleration structures + ray query + optional position fetch / opacity micromaps) when
     // the device has it (player setting rt.allow, read at device creation; docs/research/raytracing.md)
     bool allowRayTracing = true;
+    // reads and writes outside a bound buffer or image give 0 / are dropped (robustBufferAccess, robustImageAccess, VK_EXT_robustness2). Covers descriptors, vertex and
+    // index buffers; not the data the shaders reach through device addresses
+    bool robustAccess = false;
     // VK_KHR_pipeline_executable_properties when the driver has it (shader statistics: rvk_vktest --shader-stats)
     bool pipelineStatistics = false;
     // request the extra queues AMD's frame generation swapchain needs (docs/research/frame-generation.md 2.1: four distinct
@@ -174,6 +177,7 @@ private:
     bool pickPhysicalDevice(const ContextOptions& options);
     bool createDevice(bool withRayTracing);
     void planFrameGenQueues(const std::vector<VkQueueFamilyProperties>& families);
+    bool robustAccess_ = false;            // ContextOptions::robustAccess
     bool wantPipelineStatistics_ = false;
     bool createAllocator();
 

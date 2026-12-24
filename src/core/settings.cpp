@@ -1010,6 +1010,19 @@ RendererSettings registerRendererSettings(Registry& reg) {
         .page = "System",
         .section = "Hardware",
     });
+    r.robustAccess = &reg.add({
+        .key = "vulkan.robust_access",
+        .label = "Checked memory access",
+        .category = "Hardware",
+        .tab = kTabSystem,
+        .description = "The graphics card checks that shaders stay inside the buffers and images they read. Try it if the game "
+                       "crashes the graphics driver. Vulkan only (Direct3D 12 always checks). Takes effect at the next start.",
+        .type = Type::Bool,
+        .defaultValue = 0,
+        .flags = Flag::Restart | Flag::Advanced,
+        .page = "System",
+        .section = "Hardware",
+    });
     r.exclusiveAcquire = &reg.add({
         .key = "vulkan.exclusive_acquire",
         .label = "Vulkan exclusive mode",

@@ -707,6 +707,7 @@ struct DeviceOptions {
     bool backgroundPipelines = false;  // the game: a draw whose pipeline is not made yet is skipped, never compiled on the render thread (tests: synchronous)
     std::uint32_t perfFrame = 0;     // [debug] perf_frame: log the GPU time of every pass of this frame
     bool allowRayTracing = true;     // rt.allow: enable the ray tracing tier when the GPU has it (GameDeviceOptions)
+    bool robustAccess = false;       // vulkan.robust_access (GameDeviceOptions)
     bool frameGenQueues = false;     // framegen.mode != off at start: the extra queues of the frame generation swapchain
     rhi::Backend backend = rhi::Backend::Vulkan;  // the game device's API
 };

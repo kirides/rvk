@@ -354,6 +354,7 @@ struct GameDeviceOptions {
     bool syncValidation = false;  // + synchronization validation ([vulkan] sync_validation)
     int adapter = -1;
     bool allowRayTracing = true;  // rt.allow
+    bool robustAccess = false;    // vulkan.robust_access (Vulkan; D3D12 checks descriptor bounds always)
     bool frameGenQueues = false;  // framegen.mode != off at start: the extra queues of the frame generation swapchain
     bool d3d12Messages = false;   // D3D12: the debug layer's messages into rvk.log without GPU based validation ([debug] d3d12_messages)
     bool d3d12Dred = true;        // D3D12: DRED breadcrumbs + page fault data for a device removal report ([debug] d3d12_dred; RVK_DRED=0 off)

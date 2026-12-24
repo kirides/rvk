@@ -344,6 +344,7 @@ bool Device::create(const DeviceOptions& options) {
     go.syncValidation = options.syncValidation;
     go.adapter = options.adapter;
     go.allowRayTracing = options.allowRayTracing;
+    go.robustAccess = options.robustAccess;
     go.d3d12Messages = options.d3d12Messages;
     go.d3d12Dred = options.d3d12Dred;
     go.frameGenQueues = options.frameGenQueues;
