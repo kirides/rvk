@@ -40,8 +40,9 @@ struct MaterialRtParams {
     float sh[7][4];
     float sunColor[4];
     float sunDir[4];
+    std::uint32_t lights[4];  // enh::hitLights: address, count
 };
-static_assert(sizeof(MaterialRtParams) == 16 * (4 + 2 + 3 + 7 + 2));
+static_assert(sizeof(MaterialRtParams) == 16 * (4 + 2 + 3 + 7 + 2 + 1));
 
 // mirror of material_rt.comp / material_rt_filter.comp MaterialRtPush
 struct MaterialRtPush {

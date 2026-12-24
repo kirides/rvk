@@ -322,6 +322,8 @@ add_library(rvk_core STATIC
     src/enh/water.h
     src/enh/water_profile.cpp
     src/enh/water_rt.cpp
+    src/enh/hit_lights.cpp
+    src/enh/hit_lights.h
     src/enh/light_table.cpp
     src/enh/water_profile.h
     src/engine/materials.cpp

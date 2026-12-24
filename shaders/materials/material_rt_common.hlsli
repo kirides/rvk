@@ -3,6 +3,7 @@
 #pragma once
 
 #include "rvk_rt_trace.hlsli"
+#include "rvk_hit_lights.hlsli"
 #include "rvk_oct.hlsli"
 
 // mirror: enh::MaterialRtParams (static_assert'ed size)
@@ -19,6 +20,7 @@ struct MaterialRtParams {
     float4 sh[7];     // c15..c21
     float4 sunColor;  // c22
     float4 sunDir;    // c24 (towards the sun)
+    uint4 lights;     // the point lights of a shaded hit (rvk_hit_lights.hlsli), z 0 = none
 };
 
 float mrtDpow(float x, float y) { return x == 0.0 ? 0.0 : exp2(y * log2(abs(x))); }
@@ -100,6 +102,7 @@ float3 mrtShadeHit(MaterialRtParams p, RvkFrame f, RvkRtHit h, float3 dir, float
     // the hemisphere's sky ambient where the hit sees the sky (a ray straight up), the engine's indoor colour under a roof
     float skyVis = p.trace.y != 0u ? rvkRtVisibility(f, s.position + G * 4.0, float3(0.0, 1.0, 0.0), 2.0, 6000.0, 0.0, 0.004, RVK_RT_TRACE_OPAQUE) : 1.0;
     float3 l = max(lerp(p.indoor.rgb, sh, skyVis), float3(0.0, 0.0, 0.0)) + p.sunColor.rgb * (nl * shadow);
+    if (p.lights.z != 0u) l += rvkHitLights(f, p.lights, s.position, N, G);
     float3 c = albedo * mrtDpow3(l, 0.45);
     if (s.emissive > 0.0) c += albedo * s.emissive;
     float fog = clamp(min(length(s.position - f.cameraPos.xyz) * p.fogParams.y + p.fogParams.x, p.fogParams.z), 0.0, 1.0);

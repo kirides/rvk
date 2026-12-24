@@ -16,6 +16,7 @@
 // lifted origin, a floor under dir.y, the coverage fade, Lambert sun x shadow ray + ambient, fog by distance.
 
 #include "rvk_rt_trace.hlsli"
+#include "rvk_hit_lights.hlsli"
 
 [[vk::image_format("rgba16f")]] RWTexture2D<float4> outImage : register(u0, space1);
 
@@ -34,11 +35,12 @@ struct WaterRtParams {
     float4 sh[7];     // c15..c21
     float4 sunColor;  // c22
     float4 sunDir;    // c24 (towards the sun)
+    uint4 lights;     // the point lights of a shaded hit (rvk_hit_lights.hlsli), z 0 = none
     float4 plane[WATER_RT_MAX_BODIES];  // y = x * a + z * b + c (xyz), w the body's outdoor factor
     float4 box[WATER_RT_MAX_BODIES];    // min x, min z, max x, max z (world)
 };
 // plane[i] / box[i] are read with raw loads at these byte offsets (WS40: a dynamic index into the copied struct made 528 B of scratch per thread; abi_blocks.cpp checks them)
-static const uint WATER_RT_PLANE_OFFSET = 256u;                                    // 16 * (4 + 3 + 7 + 2)
+static const uint WATER_RT_PLANE_OFFSET = 272u;                                    // 16 * (4 + 3 + 7 + 2 + 1)
 static const uint WATER_RT_BOX_OFFSET = WATER_RT_PLANE_OFFSET + WATER_RT_MAX_BODIES * 16u;
 
 struct WaterRtPush {
@@ -90,6 +92,7 @@ float3 shadeHit(WaterRtParams p, RvkFrame f, RvkRtHit h, float3 dir, float width
         }
     }
     float3 l = max(lerp(p.indoor.rgb, sh, outdoor), float3(0.0, 0.0, 0.0)) + p.sunColor.rgb * (nl * shadow);
+    if (p.lights.z != 0u) l += rvkHitLights(f, p.lights, s.position, N, G);
     float3 c = albedo * dpow3(l, 0.45);
     float fog = clamp(min(length(s.position - f.cameraPos.xyz) * p.fogParams.y + p.fogParams.x, p.fogParams.z), 0.0, 1.0);
     return lerp(c, p.fogColor.rgb, fog);

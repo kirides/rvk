@@ -268,7 +268,7 @@ END(GiRefParamsData, Ptr, enh::GiRefParams)
 
 BLOCK(MaterialRtParams, Ptr, enh::MaterialRtParams)
 F(uint4, tex, 1) F(uint4, tex2, 1) F(uint4, info, 1) F(uint4, trace, 1) F(float4, reach, 1) F(float4, strength, 1) F(float4, fogColor, 1) F(float4, fogParams, 1)
-F(float4, indoor, 1) F(float4, sh, 7) F(float4, sunColor, 1) F(float4, sunDir, 1)
+F(float4, indoor, 1) F(float4, sh, 7) F(float4, sunColor, 1) F(float4, sunDir, 1) F(uint4, lights, 1)
 END(MaterialRtParams, Ptr, enh::MaterialRtParams)
 
 BLOCK(PostLumParams, Ptr, native::PostLumParams)
@@ -299,7 +299,7 @@ END(PostDofMidParams, Ptr, native::PostDofMidParams)
 
 BLOCK(WaterRtParams, Ptr, enh::WaterRtParams)
 F(uint4, tex, 1) F(uint4, info, 1) F(uint4, trace, 1) F(float4, reach, 1) F(float4, fogColor, 1) F(float4, fogParams, 1) F(float4, indoor, 1) F(float4, sh, 7)
-F(float4, sunColor, 1) F(float4, sunDir, 1) F(float4, plane, enh::kWaterRtMaxBodies) F(float4, box, enh::kWaterRtMaxBodies)
+F(float4, sunColor, 1) F(float4, sunDir, 1) F(uint4, lights, 1) F(float4, plane, enh::kWaterRtMaxBodies) F(float4, box, enh::kWaterRtMaxBodies)
 END(WaterRtParams, Ptr, enh::WaterRtParams)
 
 BLOCK(WaterBlockData, Ptr, enh::WaterBlock)
