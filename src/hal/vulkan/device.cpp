@@ -646,6 +646,10 @@ bool HalDevice::create(const Options& options, const eCAPIDevice::eSAPIStartPara
         dev_.setCrashMarkers(rs.debugCrashMarkers->asBool());
         reg.onChange(*rs.debugCrashMarkers, [this](const settings::Setting& s) { dev_.setCrashMarkers(s.asBool()); }, this);
     }
+    if (rs.serializeSubmits != nullptr) {
+        dev_.setSerializeSubmits(rs.serializeSubmits->asBool());
+        reg.onChange(*rs.serializeSubmits, [this](const settings::Setting& s) { dev_.setSerializeSubmits(s.asBool()); }, this);
+    }
     if (rs.recordThreads != nullptr) {
         dev_.setRecordThreads(rs.recordThreads->asBool());
         reg.onChange(*rs.recordThreads, [this](const settings::Setting& s) {

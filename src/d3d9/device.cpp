@@ -1169,6 +1169,9 @@ void Device::submitFrame(bool presenting) {
         inSubmitHook_ = false;
     }
     regionsClose();  // a submission's command buffer must not end with labels open
+    // (a driver work-around, off by default: some GPUs hang when a frame arrives while the previous one still runs. Recording has overlapped the GPU until here; a wait
+    // on the queue instead of the CPU does not help those drivers. Every submission has its own value, so this covers the mid-frame ones)
+    if (serializeSubmits_ && !game_->deviceLost()) game_->waitFrame(game_->frameValue() - 1);
     const auto t0 = std::chrono::steady_clock::now();
     game_->submitFrame(presenting ? "present blit + barriers since the last pass" : "copies + barriers since the last pass (flush)");
     perf_.submitMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();

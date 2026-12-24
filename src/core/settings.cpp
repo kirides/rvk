@@ -996,6 +996,20 @@ RendererSettings registerRendererSettings(Registry& reg) {
         .page = "System",
         .section = "Hardware",
     });
+    r.serializeSubmits = &reg.add({
+        .key = "vulkan.serialize_submits",
+        .label = "Send frames one at a time",
+        .category = "Hardware",
+        .tab = kTabSystem,
+        .description = "Hands a frame to the graphics card only after it has finished the one before. Costs frame rate. Try it if the "
+                       "graphics driver stops responding (a frozen picture, then an error) soon after a game is loaded, which "
+                       "some older cards do.",
+        .type = Type::Bool,
+        .defaultValue = 0,
+        .flags = Flag::Advanced,
+        .page = "System",
+        .section = "Hardware",
+    });
     r.exclusiveAcquire = &reg.add({
         .key = "vulkan.exclusive_acquire",
         .label = "Vulkan exclusive mode",

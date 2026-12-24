@@ -375,6 +375,7 @@ struct RendererSettings {
     Setting* api = nullptr;          // vulkan.api: vulkan | d3d12 (restart)
     Setting* adapter = nullptr;      // vulkan.adapter: -1 = best discrete GPU (restart)
     Setting* igpuPresetDone = nullptr; // system.igpu_preset_done (hidden): the integrated-GPU defaults were applied once (applyIntegratedDefaults)
+    Setting* serializeSubmits = nullptr;  // vulkan.serialize_submits: a frame is submitted once the GPU finished the previous one (driver work-around)
     Setting* lowBandwidth = nullptr; // vulkan.low_bandwidth: auto | off | on (core/low_bandwidth.h; auto = on for integrated GPUs)
     Setting* toggleKey = nullptr;    // overlay.toggle_key
     Setting* abKey = nullptr;        // overlay.ab_key

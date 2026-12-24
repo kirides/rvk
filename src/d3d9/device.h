@@ -1836,6 +1836,8 @@ public:
     // debug.crash_markers (vk/crash_markers.h): AMD buffer markers at every region's start / end in the primary command buffer; the
     // unfinished regions are logged with the device fault report after a loss
     void setCrashMarkers(bool on);
+    // vulkan.serialize_submits: every submission (mid-frame ones too) first waits on the CPU until the GPU has finished the one before
+    void setSerializeSubmits(bool on) { serializeSubmits_ = on; }
     bool regionsEnabled() const { return regionsOn_; }
     static constexpr std::uint32_t kNoRegionIndex = ~0u;
     void regionBegin(const char* name, std::uint32_t index = kNoRegionIndex);
@@ -2951,6 +2953,7 @@ private:
     std::unordered_set<std::uint64_t> tracedMaterialDraws_;  // RVK_TRACE_MATERIAL (logTracedMaterial)
     std::unordered_set<const void*> tracedEntities_;
     bool regionsOn_ = false;
+    bool serializeSubmits_ = false;  // setSerializeSubmits
     bool markersOn_ = false;
     struct OpenRegion {
         const char* base = nullptr;  // the name as given (identity of literals: the phase names; compared with `index`)
