@@ -3779,11 +3779,20 @@ inline std::uint64_t variantKeyOf(std::uint64_t hash, std::uint8_t slot) { retur
 
 }  // namespace
 
+// A description leaves out what the driver takes as dynamic state (the vertex layout, the blend state): a list written with these features builds broken pipelines
+// without them (another GPU or driver, RVK_VK_OFF)
+std::filesystem::path Device::pipelineKeysFile() const {
+    if (options_.backend != rhi::Backend::Vulkan) return options_.cacheDir / "pipelines_d3d12.keys";
+    const auto& c = game_->gameCaps();
+    if (c.vertexInputDynamicState && c.extendedDynamicState3) return options_.cacheDir / "pipelines.keys";
+    return options_.cacheDir / (c.vertexInputDynamicState ? "pipelines_noeds3.keys" : c.extendedDynamicState3 ? "pipelines_novi.keys" : "pipelines_static.keys");
+}
+
 void Device::loadPipelineKeys() {
     if (options_.cacheDir.empty()) {
         return;
     }
-    std::ifstream in(options_.cacheDir / (options_.backend == rhi::Backend::Vulkan ? "pipelines.keys" : "pipelines_d3d12.keys"), std::ios::binary);
+    std::ifstream in(pipelineKeysFile(), std::ios::binary);
     char magic[8]{};
     std::uint32_t recordSize = 0;
     if (!in.read(magic, sizeof(magic)) || std::memcmp(magic, kKeysMagic, sizeof(magic)) != 0 ||
@@ -3829,7 +3838,7 @@ void Device::savePipelineKeys() {
         keySaver_.join();
     }
     // the file I/O off the render thread; <file>.tmp + rename so a killed game leaves the previous file
-    keySaver_ = std::thread([file = options_.cacheDir / (options_.backend == rhi::Backend::Vulkan ? "pipelines.keys" : "pipelines_d3d12.keys"), blob = std::move(blob)] {
+    keySaver_ = std::thread([file = pipelineKeysFile(), blob = std::move(blob)] {
         std::error_code ec;
         std::filesystem::create_directories(file.parent_path(), ec);
         auto tmp = file;

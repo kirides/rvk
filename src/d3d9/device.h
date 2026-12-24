@@ -2372,6 +2372,7 @@ private:
         std::uint8_t pad[6] = {};
         PipelineDesc desc{};  // vs / fs = VK_NULL_HANDLE
     };
+    std::filesystem::path pipelineKeysFile() const;
     void loadPipelineKeys();
     void savePipelineKeys();
     void recordPipelineKey(const PipelineDesc& pd);
