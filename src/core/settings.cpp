@@ -1978,7 +1978,7 @@ RendererSettings registerRendererSettings(Registry& reg) {
         .defaultValue = 0,
         .options = {"off", "clusters", "slots", "shadows", "bake", "prebake", "path"},
         .optionLabels = {"Off", "Cluster counts", "Slots filled", "Light shadows", "Baked light shadow", "Colour before the baked-light shadow", "Cluster path used"},
-        .flags = Flag::NoAB | Flag::Debug,
+        .flags = Flag::Restart | Flag::NoAB | Flag::Debug,
         .page = "Debug", .section = "Clustered lights",
     });
     r.lightingClusterBuild = &reg.add({

@@ -337,6 +337,19 @@ static RvkAddr rvk_clLb;                 // the table's light array
 //   (debug: 1 an engine light kept with a table twin without shadow id, 2 kept and unknown to the table, 3 kept shadow-channel light), 11 a table light with a
 //   shadow id was among them, 12-19 the smallest ray-traced shadow visibility among them x 255 (lighting.debug = shadows)
 // The physical style flag and the default roughness are read from the frame block where the PBR evaluation needs them (rvkMvPbr).
+// Who reads it: the debug views (RVK_MV_DEBUG_VIEWS: a session that starts with lighting.debug on), the physical style and the occupancy compare. A default
+// session has none of them, and the bookkeeping, a register held from the entry to the epilogue plus the views' code, is compiled out.
+#if defined(RVK_MV_DEBUG_VIEWS) || defined(RVK_MV_PBR) || defined(RVK_MV_OCC_COMPARE)
+#define RVK_CL_WORD 1
+#else
+#define RVK_CL_WORD 0
+#endif
+#if !RVK_CL_WORD
+void rvkClCountSet(uint c) {}
+void rvkClUsedAdd() {}
+void rvkClKeptSet(float v) {}
+void rvkClShadowNote(float sv) {}
+#else
 static uint rvk_clWord = 127u | (255u << 12);
 uint rvkClCountGet() { return (rvk_clWord & 127u) == 127u ? 0xFFFFFFFFu : (rvk_clWord & 127u); }
 void rvkClCountSet(uint c) { rvk_clWord = (rvk_clWord & ~127u) | min(c, 126u); }
@@ -350,6 +363,7 @@ void rvkClShadowNote(float sv) {
     const uint q = min(uint(saturate(sv) * 255.0 + 0.5), 255u);
     rvk_clWord = (rvk_clWord & ~(255u << 12)) | (min(q, (rvk_clWord >> 12) & 255u) << 12) | (1u << 11);
 }
+#endif
 static float2 rvk_clBake = float2(0.0, 0.0);  // baked light under lamp shadows (rvkMvBakedShade): x sum of (lamp light x occlusion), y sum of lamp light, over the pixel's shadow-casting lamps
 
 // the ray-traced visibility of table light `sid` at this pixel (enh/light_table: pass light.shadow; entries = id + q / 64); 1 = lit / not traced
@@ -391,6 +405,12 @@ void rvkMvCluster(RvkFrame f, float3 P, float3 ng) {
     }
     uint2 ref = asuint(f.params[RVK_MV_CL_PARAM].xy);
     float4 ctl = f.params[RVK_MV_CL_PARAM + 1];  // x enabled, y style (0 original, 1 physical), z debug view
+#ifndef RVK_MV_DEBUG_VIEWS
+    ctl.z = 0.0;
+#endif
+#ifndef RVK_MV_PHYSICAL
+    ctl.y = 0.0;  // (lighting.style is a restart setting: the physical falloff is only compiled into a session that starts with it)
+#endif
     const bool tableOk = (ref.x | ref.y) != 0u && ctl.x >= 0.5;
     RvkAddr base = rvkAddr(tableOk ? ref : pc.frame);  // (never the zero pair: the loads below may be hoisted above the test)
     uint4 h0 = rvkRawLoad<uint4, 16>(base);
@@ -801,7 +821,7 @@ void rvkMvPbr(RvkFrame f, inout float4 c0) {
 
 void rvkMvEpilogue(inout float4 c0) {
     RvkFrame f = rvkLoadFrame(pc.frame);
-#ifdef RVK_MV_CLUSTER
+#if defined(RVK_MV_CLUSTER) && defined(RVK_MV_DEBUG_VIEWS)
     // lighting.debug: 1 = lights in the pixel's cluster (blue 1 .. red 16+), 2 = table lights that fill the shader's slots (0 .. 3)
     {
         uint dbg = uint(f.params[RVK_MV_CL_PARAM + 1].z + 0.5);

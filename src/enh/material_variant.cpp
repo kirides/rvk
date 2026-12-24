@@ -15,6 +15,8 @@ namespace {
 bool g_pbr = false;
 bool g_cluster = false;
 bool g_occCompare = false;
+bool g_clusterDebug = false;
+bool g_physical = false;
 }
 void setPbrVariants(bool on) { g_pbr = on; }
 bool pbrVariants() { return g_pbr; }
@@ -22,6 +24,8 @@ void setClusterVariants(bool on) { g_cluster = on; }
 bool clusterVariants() { return g_cluster; }
 void setOccupancyCompareVariants(bool on) { g_occCompare = on; }
 bool occupancyCompareVariants() { return g_occCompare; }
+void setClusterDebugVariants(bool on) { g_clusterDebug = on; }
+void setPhysicalVariants(bool on) { g_physical = on; }
 
 std::string materialVariantTag(std::string_view base) {
     std::uint64_t h = 1469598103934665603ull;
@@ -31,7 +35,7 @@ std::string materialVariantTag(std::string_view base) {
             h *= 1099511628211ull;
         }
     }
-    return std::format("{}{}{}{}{:08x}", base, g_pbr ? "-pbr" : "", g_cluster ? "-cl" : "", g_cluster && g_occCompare ? "-oc" : "", static_cast<std::uint32_t>(h ^ (h >> 32)));
+    return std::format("{}{}{}{}{}{}{:08x}", base, g_pbr ? "-pbr" : "", g_cluster ? "-cl" : "", g_cluster && g_occCompare ? "-oc" : "", g_cluster && g_clusterDebug ? "-dv" : "", g_cluster && g_physical ? "-ph" : "", static_cast<std::uint32_t>(h ^ (h >> 32)));
 }
 
 bool materialVariantOptions(const d3d9::Shader& s, MaterialVariant kind, shader::TranslateOptions& o, GbufferOutputs outputs) {
@@ -71,6 +75,8 @@ bool materialVariantOptions(const d3d9::Shader& s, MaterialVariant kind, shader:
         defines += std::format("#define RVK_MV_CLUSTER 1\n#define RVK_MV_CL_REG {}\n#define RVK_MV_CL_COUNT {}\n#define RVK_MV_CL_PARAM {}\n", pntLights.reg, clCount,
                                shader::abi::kFrameParamLights);
     }
+    if (cluster && g_clusterDebug) defines += "#define RVK_MV_DEBUG_VIEWS 1\n";
+    if (cluster && g_physical) defines += "#define RVK_MV_PHYSICAL 1\n";
     if (cluster && g_occCompare) defines += "#define RVK_MV_OCC_COMPARE 1\n";
     if (gbuffer) defines += "#define RVK_MV_GBUFFER 1\n";
     if (outNormal) defines += "#define RVK_MV_GB_NORMAL 1\n";
