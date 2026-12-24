@@ -37,7 +37,22 @@ feature set has its own file now. D3D12 game runs with GPU-based validation take
   (`lighting.debug` therefore needs a restart now). RGA gfx1035, 17 lit requests: code 12560 -> 10698 B (-15 %), waves 5.12 -> 5.29. Tried and dropped: a late texture fetch
   (more registers, mean 113), packing the baked light (no gain).
 
-Timings of these items: still being measured.
+### Timings
+
+RX 7900 XTX, GPU frame in ms, A = without, B = with; +- is the spread between windows. No item shows a frame-time gain or loss outside the noise.
+
+| item | scene | A | B | |
+|---|---|---|---|---|
+| water.mirror (RT reflections off) | harbour_docks | 1.713 +- 0.075 | 1.635 +- 0.005 | the pass itself 0.026 |
+| | lake_jungle | 3.274 +- 0.057 | 3.331 +- 0.092 | |
+| lamps at reflection hits | harbour_night | 3.107 +- 0.162 | 3.099 +- 0.084 | little of this view is reflective |
+| RT shadow tile skip | jungle | 5.666 +- 0.276 | 5.330 +- 0.001 | 2 windows; the two filters together 0.138 -> 0.136: at most a tiny gain |
+| lit shaders without debug views | jungle | 4.029 +- 0.046 | 3.998 +- 0.211 | 2 windows |
+| | harbour_night | 2.954 +- 0.097 | 2.935 +- 0.025 | solid pass 0.863 -> 0.843 |
+| robust_access on | jungle | 4.593 +- 0.569 | 4.642 +- 0.547 | 2 windows, noisy |
+| D3D12 allocator | harbour_docks | 3.078 +- 0.026 | 3.121 +- 0.083 | 5 pairs; CPU 2.878 -> 2.930 +- 0.10 |
+
+Not timed: serialize_submits, the ring trimming, clip-space SSR, any integrated GPU. Mirror on / off pictures at harbour_docks and lake_jungle look nearly the same.
 
 ## Dropped: two-phase Hi-Z occlusion of clusters
 
